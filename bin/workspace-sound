@@ -19,8 +19,9 @@ that title is the one. When that tells nothing (no MPRIS, a tab playing behind
 another, several streams playing at once), `watch` has a second clue: a
 desktop notification the program sent as the sound began (a message in a chat
 web app) names its site, and the window whose class or title holds the site's
-name is the one. With no clue at all the stream counts for each of the
-program's workspaces, in `watch` only once it has sounded for two seconds: a
+name is the one; or one window alone changed its title as the sound began (a
+count of unread messages), and that window is the one. With no clue at all the stream counts for each of the
+program's workspaces, in `watch` only once it has sounded for five seconds: a
 short sound from a window that cannot be told marks nothing. A paused stream makes no sound, and neither does the
 one stream of a program that says over MPRIS that it is paused (a browser's
 stream runs on for some seconds after a pause), and neither does a stream
@@ -45,10 +46,10 @@ PROC = os.environ.get("WORKSPACE_SOUND_PROC", "/proc")
 FAKE = os.environ.get("WORKSPACE_SOUND_FAKE", "")
 # Streams that play and whose window could not be told at the last look.
 UNSURE = set()
-# How long `watch` waits for a program to say what it plays before it marks
-# every workspace of the program: a browser names the title a moment after
-# the sound starts.
-PATIENCE = 2.0
+# How long a stream whose window cannot be told has to sound before `watch`
+# marks every workspace of its program: longer than a message chime with its
+# tail, and than a browser takes to name the title it plays.
+PATIENCE = 5.0
 # A notification tells the window of a stream that began to sound at most
 # NEAR seconds after it, or EARLY seconds before.
 NEAR = 3.0
@@ -56,11 +57,14 @@ EARLY = 1.0
 # Notifications of the last seconds, from the programs that sent them:
 # (when, process, site). Filled by `watch`.
 NOTES = []
-# Streams whose window a notification told: stream: site. A browser's stream
-# belongs to one page for as long as it lives.
+# Streams whose window a notification or a change of title told: stream:
+# ("site", site) or ("window", address). A browser's stream belongs to one
+# page for as long as it lives.
 PINNED = {}
 # When each stream began to sound, for `watch`: stream: time.
 BEGAN = {}
+# Windows whose title changed in the last seconds: (when, address). Filled by `watch`.
+TITLED = []
 # Parts of a site's name that name nobody.
 GENERIC = {"www", "app", "web", "my", "m", "mail", "com", "org", "net", "io", "co", "dev", "ai", "so", "site", "uk"}
 # A stream that the sound server calls playing may carry nothing: a call app
@@ -127,7 +131,7 @@ def stream_pids(stream, clients):
 
 
 def windows_of(pids, windows, units):
-    """The program these processes are part of, and its windows: (program, [(workspace, title, class)])."""
+    """The program these processes are part of, and its windows: (program, [(workspace, title, class, address)])."""
     for pid in pids:
         seen = set()
         at = pid
@@ -202,30 +206,57 @@ def site_spaces(site, windows):
     """The workspaces of the windows that show this site: its name is in their class or title."""
     names = [site] + [part for part in site.split(".") if len(part) >= 4 and part not in GENERIC][:1]
     for name in names:
-        spaces = sorted({ws for ws, title, cls in windows if name in cls.lower() or name in title.lower()})
+        spaces = sorted({ws for ws, title, cls, _ in windows if name in cls.lower() or name in title.lower()})
         if spaces:
             return spaces
     return []
 
 
 def pin(program, group):
-    """Give each notification of this program to the stream that began to sound with it."""
+    """Tell the windows of this program's streams from what came with their sound."""
     unit = program if isinstance(program, str) else unit_of(program)
+
+    def with_sound(stream, when):
+        # the sound comes with the sign or after it; it is heard here a moment late
+        return stream[2] and stream[0] in BEGAN and -EARLY <= BEGAN[stream[0]] - when <= NEAR
+
+    # a notification of the program names its site
     for entry in list(NOTES):
         when, pid, site = entry
         if pid != program and not (unit and unit_of(pid) == unit):
             continue
-        # the sound comes with the notification or after it; it is heard here a moment late
-        near = [s for s in group if s[2] and s[0] not in PINNED and s[0] in BEGAN
-                and -EARLY <= BEGAN[s[0]] - when <= NEAR and site_spaces(site, s[6])]
+        near = [s for s in group if PINNED.get(s[0], ("", ""))[0] != "site" and with_sound(s, when)
+                and site_spaces(site, s[6])]
         if near:
-            PINNED[min(near, key=lambda s: abs(BEGAN[s[0]] - when))[0]] = site
+            PINNED[min(near, key=lambda s: abs(BEGAN[s[0]] - when))[0]] = ("site", site)
             NOTES.remove(entry)
+    # one window alone changed its title (a count of unread messages, a page just opened)
+    for stream in group:
+        if stream[0] not in PINNED:
+            mine = {w[3] for w in stream[6]}
+            changed = {address for when, address in TITLED if address in mine and with_sound(stream, when)}
+            if len(changed) == 1:
+                PINNED[stream[0]] = ("window", changed.pop())
 
 
 def pinned_spaces(stream):
-    """Where a notification puts this stream."""
-    return site_spaces(PINNED[stream[0]], stream[6]) if stream[0] in PINNED else []
+    """Where a notification or a change of title puts this stream."""
+    kind, what = PINNED.get(stream[0], ("", ""))
+    if kind == "site":
+        return site_spaces(what, stream[6])
+    return sorted({w[0] for w in stream[6] if w[3] == what}) if kind else []
+
+
+def window_events():
+    """Hyprland's stream of events, or nothing."""
+    try:
+        import socket
+        events = socket.socket(socket.AF_UNIX)
+        events.connect(os.path.join(os.environ["XDG_RUNTIME_DIR"], "hypr", os.environ["HYPRLAND_INSTANCE_SIGNATURE"],
+                                    ".socket2.sock"))
+        return events
+    except (OSError, KeyError):
+        return None
 
 
 def hush(found, known):
@@ -255,7 +286,7 @@ def narrow(found, known):
 
         def spaces_playing(windows, playing_only):
             titles = [title for _, status, title in mine if title and (status == "Playing" or not playing_only)]
-            return sorted({ws for ws, window_title, _ in windows if any(t in window_title for t in titles)})
+            return sorted({ws for ws, window_title, *_ in windows if any(t in window_title for t in titles)})
 
         # a notification places its stream whatever else plays
         pin(program, group)
@@ -419,7 +450,8 @@ def streams(silent=sample):
         ws = to_int((w.get("workspace") or {}).get("id"))
         pid = to_int(w.get("pid"))
         if ws > 0 and pid > 1 and w.get("mapped", True):
-            windows.setdefault(pid, []).append((ws, str(w.get("title") or ""), str(w.get("class") or "")))
+            windows.setdefault(pid, []).append((ws, str(w.get("title") or ""), str(w.get("class") or ""),
+                                                str(w.get("address") or "")))
     units = {}
     found = []
     for s in inputs:
@@ -528,6 +560,9 @@ def watch():
             for index in set(known) - {s[0] for s in found}:
                 del known[index]
         about[0] = bool(found)
+        if os.environ.get("WORKSPACE_SOUND_DEBUG"):
+            print(round(time.monotonic(), 2), [(s[:4], round(meters.lasted(s[0]), 2), s[0] in meters.deaf) for s in found],
+                  "unsure", sorted(unsure), "pinned", PINNED, "notes", NOTES, file=sys.stderr, flush=True)
         return status(shown), waiting
 
     if FAKE:
@@ -557,6 +592,10 @@ def watch():
         fd = events.stdout.fileno()
         fds = [fd, said_fd]
         rest = b""
+        hypr = window_events()
+        hypr_rest = b""
+        if hypr:
+            fds.append(hypr.fileno())
 
         def end(*_):
             events.kill()
@@ -595,6 +634,17 @@ def watch():
                         alive = False
                     elif b"sink-input" in chunk:
                         soon(0.2)
+                elif hypr and one == hypr.fileno():
+                    chunk = os.read(one, 1 << 16)
+                    if not chunk:
+                        fds.remove(one)  # no window events: titles tell nothing from now on
+                        continue
+                    *lines, hypr_rest = (hypr_rest + chunk).split(b"\n")
+                    for line in lines:
+                        if line.startswith(b"windowtitlev2>>"):
+                            address = line[15:].split(b",", 1)[0].decode("ascii", "replace")
+                            TITLED.append((time.monotonic(), "0x" + address))
+                    TITLED[:] = [entry for entry in TITLED if time.monotonic() - entry[0] < 10][-200:]
                 elif meters.read(metered[one]):
                     soon(0.05)
             if due[0] is None or time.monotonic() < due[0]:
@@ -615,6 +665,8 @@ def watch():
                 soon(max(0, silence - time.monotonic()))
         meters.stop_all()
         events.wait()
+        if hypr:
+            hypr.close()
         said.kill()
         said.wait()
         time.sleep(2)  # the sound server went away; wait for it to return

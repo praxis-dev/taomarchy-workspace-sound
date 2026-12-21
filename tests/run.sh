@@ -26,8 +26,8 @@ proc 400 1 session.slice/daemon.service
 cat >"$t/bin/hyprctl" <<'S'
 #!/bin/bash
 echo '[{"pid":100,"workspace":{"id":3}},{"pid":200,"workspace":{"id":5}},
-       {"pid":300,"workspace":{"id":1},"title":"New Tab - Browser","class":"browser-chat.example__-Default"},
-       {"pid":300,"workspace":{"id":7},"title":"(2) A Long Song - Videos - Browser"},
+       {"pid":300,"workspace":{"id":1},"title":"New Tab - Browser","class":"browser-chat.example__-Default","address":"0xa1"},
+       {"pid":300,"workspace":{"id":7},"title":"(2) A Long Song - Videos - Browser","address":"0xa7"},
        {"pid":500,"workspace":{"id":-98}}]'
 S
 # what the browser says it plays: the file "player" holds "<status> <title>", absent = says nothing
@@ -81,6 +81,20 @@ S
 printf '%s\n' 1 2 3 5 >"$t/loud"
 chmod +x "$t/bin/"*
 export PATH="$t/bin:$PATH" WORKSPACE_SOUND_PROC="$t/proc"
+# the window manager's events: what is appended to the file "titles" goes to whoever listens
+export XDG_RUNTIME_DIR="$t/run" HYPRLAND_INSTANCE_SIGNATURE=test
+mkdir -p "$t/run/hypr/test"; touch "$t/titles"
+python3 - "$t/run/hypr/test/.socket2.sock" "$t/titles" <<'S' &
+import socket, sys, time
+server = socket.socket(socket.AF_UNIX); server.bind(sys.argv[1]); server.listen(1)
+client, _ = server.accept()
+with open(sys.argv[2]) as events:
+    while True:
+        line = events.readline()
+        client.sendall(line.encode()) if line else time.sleep(0.05)
+S
+events=$!
+trap 'kill $events 2>/dev/null; rm -rf "$t"' EXIT
 
 fails=0
 check() { # what expected actual
@@ -178,8 +192,22 @@ check "watch: the sound over, its mark goes" '{"3":"on","5":"on","7":"on"}' "$(t
 touch "$t/ding"; echo changed >>"$t/player.changes"
 sleep 1.2
 check "watch: the same sound without a notification marks nothing at first" '{"3":"on","5":"on","7":"on"}' "$(tail -n1 "$t/watched")"
-sleep 2.5
+sleep 4.5
 check "watch: two lasting sounds that cannot be told apart mark every workspace of the browser" '{"1":"on","3":"on","5":"on","7":"on"}' "$(tail -n1 "$t/watched")"
+rm "$t/ding"; echo changed >>"$t/player.changes"
+sleep 0.8
+echo "windowtitlev2>>b9,some other window" >>"$t/titles"
+echo "windowtitlev2>>a1,(1) New Tab - Browser" >>"$t/titles"
+touch "$t/ding"; echo changed >>"$t/player.changes"
+sleep 1.2
+check "watch: one window of the browser alone changed its title as the sound began: its workspace is marked" '{"1":"on","3":"on","5":"on","7":"on"}' "$(tail -n1 "$t/watched")"
+rm "$t/ding"; echo changed >>"$t/player.changes"
+sleep 0.8
+echo "windowtitlev2>>a1,New Tab - Browser" >>"$t/titles"
+echo "windowtitlev2>>a7,(3) A Long Song - Videos - Browser" >>"$t/titles"
+touch "$t/ding"; echo changed >>"$t/player.changes"
+sleep 1.2
+check "watch: two windows changed their titles: the sound is not placed" '{"3":"on","5":"on","7":"on"}' "$(tail -n1 "$t/watched")"
 rm "$t/ding"; printf '%s\n' 1 2 3 >"$t/loud"
 kill "$watcher"; wait "$watcher" 2>/dev/null || true
 echo "Playing Browser" >"$t/player"

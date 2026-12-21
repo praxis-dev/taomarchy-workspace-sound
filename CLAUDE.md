@@ -35,7 +35,13 @@ models, no accounts, no lists of what one person has installed.
   browser starting the body with the site, as `<a href="https://site/">`
   (when the notification server has `body-hyperlinks`) or bare; the site
   in the class of a web app's window (`chrome-<site>__-Default`) or its
-  name in a tab's title. Not seen live yet with a real message.
+  name in a tab's title. Not seen live yet with a real message. Without a
+  notification (a site not allowed to notify): `windowtitlev2>>address,title`
+  lines on Hyprland's `.socket2.sock`, the address without `0x`; seen live
+  with a tone and a title change in a Chromium tab. A window's title follows
+  its front tab only, so a message in a tab behind another gives no mark.
+  `WORKSPACE_SOUND_DEBUG=1 bin/workspace-sound watch` prints each look to
+  stderr; a quiet tone played from a browser tab is the way to try it.
 - Whether a stream sounds: `parec --monitor-stream=<index>` gives the
   stream's own samples (zeros for silence and for a muted stream). The
   listener's node is named `quickshell-peak-monitor`, the name Omarchy's
