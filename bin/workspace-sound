@@ -33,6 +33,12 @@ import time
 
 PROC = os.environ.get("WORKSPACE_SOUND_PROC", "/proc")
 FAKE = os.environ.get("WORKSPACE_SOUND_FAKE", "")
+# Streams that play and whose window could not be told at the last look.
+UNSURE = set()
+# How long `watch` waits for a program to say what it plays before it marks
+# every workspace of the program: a browser names the title a moment after
+# the sound starts.
+PATIENCE = 2.0
 
 
 def run_json(command):
@@ -135,6 +141,7 @@ def narrow(found):
     for stream in found:
         if len(stream[1]) > 1:
             groups.setdefault(stream[5], []).append(stream)
+    UNSURE.clear()
     if not groups:
         return
     known = players()
@@ -153,14 +160,18 @@ def narrow(found):
         elif len(group) == 1:
             chosen, playing_only = group[0], False
         else:
+            UNSURE.update(s[0] for s in live)
             continue
         spaces = spaces_playing(chosen[6], playing_only)
         if spaces:
             chosen[1][:] = spaces
+        elif chosen[2]:
+            UNSURE.add(chosen[0])
 
 
 def streams():
     """Every stream of a program with a window: (index, workspaces, playing, muted, name)."""
+    UNSURE.clear()
     inputs = run_json(["pactl", "-f", "json", "list", "sink-inputs"])
     if not inputs:
         return []
@@ -193,11 +204,11 @@ def read_fake():
         return {}
 
 
-def status():
+def status(found=None):
     if FAKE:
         return read_fake()
     result = {}
-    for _, spaces, playing, muted, _ in streams():
+    for _, spaces, playing, muted, _ in streams() if found is None else found:
         for ws in spaces:
             key = str(ws)
             if playing and not muted:
@@ -244,7 +255,34 @@ def watch():
     # the bar that reads this may be killed outright; neither this nor its
     # listener may stay behind
     die_with_parent()
-    last = status()
+    placed = {}  # stream: the workspaces it was last surely on
+    since = [None]  # when the streams now unsure became so
+
+    def look():
+        """The state to show, and whether a stream is still waited for."""
+        found = streams()
+        unsure = UNSURE & {s[0] for s in found}
+        if not unsure:
+            since[0] = None
+        elif since[0] is None:
+            since[0] = time.monotonic()
+        waiting = bool(unsure) and time.monotonic() - since[0] < PATIENCE
+        shown = []
+        for s in found:
+            if s[0] not in unsure:
+                placed[s[0]] = s[1]
+            elif waiting:
+                # not every workspace of the program yet: where it was, or nowhere
+                s = (s[0], placed.get(s[0], [])) + s[2:]
+            shown.append(s)
+        for index in set(placed) - {s[0] for s in found}:
+            del placed[index]
+        return status(shown), waiting
+
+    if FAKE:
+        last = status()
+    else:
+        last, waiting = look()
     emit(last)
     if FAKE:
         while True:
@@ -268,7 +306,7 @@ def watch():
         while alive:
             # with streams about, look again every few seconds: a window may
             # have moved to another workspace, which the sound server never says
-            wait = 0.2 if dirty else (3 if last else None)
+            wait = 0.2 if dirty else 0.25 if waiting else (3 if last or placed else None)
             ready, _, _ = select.select([fd], [], [], wait)
             if ready:
                 chunk = os.read(fd, 65536)
@@ -278,7 +316,7 @@ def watch():
                     dirty = True
                 continue
             dirty = False
-            now = status()
+            now, waiting = look()
             if now != last:
                 last = now
                 emit(now)

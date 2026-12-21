@@ -59,6 +59,7 @@ case "$*" in
            {\"index\":5,\"client\":\"12\",\"corked\":true,\"mute\":$(muted 5),\"properties\":{}}]" ;;
   "-f json list clients")
     echo '[{"index":12,"properties":{"pipewire.sec.pid":"250"}},{"index":11,"properties":{}}]' ;;
+  subscribe) exec sleep 30 ;;
   "set-sink-input-mute "*)
     touch "$state"; grep -vx "$2" "$state" >"$state.new" || true
     [[ $3 == 1 ]] && echo "$2" >>"$state.new"; mv "$state.new" "$state" ;;
@@ -106,6 +107,23 @@ check "a paused title does not place a stream that plays" \
 echo "Playing Browser" >"$t/player"
 check "a title in the titles of both windows marks both" \
   '{"1":"on","3":"on","5":"on","7":"on"}' "$("$tool" status)"
+
+# watch: the browser starts to play and names the title a moment later
+rm "$t/player"
+"$tool" watch >"$t/watched" &
+watcher=$!
+sleep 0.8
+check "watch: a browser that has not said what it plays yet is not marked at once" '{"3":"on","5":"on"}' "$(tail -n1 "$t/watched")"
+echo "Playing A Long Song" >"$t/player"
+sleep 0.8
+check "watch: marked on the workspace of its window as soon as it says" '{"3":"on","5":"on","7":"on"}' "$(tail -n1 "$t/watched")"
+echo "Playing Some Other Song" >"$t/player"
+sleep 1
+check "watch: when the title stops matching, the mark stays where it was for a moment" '{"3":"on","5":"on","7":"on"}' "$(tail -n1 "$t/watched")"
+sleep 5 # the next look comes within three seconds, the wait for a title is two
+check "watch: and then every workspace of the browser is marked" '{"1":"on","3":"on","5":"on","7":"on"}' "$(tail -n1 "$t/watched")"
+kill "$watcher"; wait "$watcher" 2>/dev/null || true
+echo "Playing Browser" >"$t/player"
 rm "$t/plays"
 echo "Paused A Long Song" >"$t/player"
 "$tool" mute 7
