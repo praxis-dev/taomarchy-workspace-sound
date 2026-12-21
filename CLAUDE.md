@@ -24,7 +24,9 @@ models, no accounts, no lists of what one person has installed.
   window that plays, among several of one program: the MPRIS names in
   `busctl --user --json=short list` with the `pid` of their owner, `GetAll`
   on `org.mpris.MediaPlayer2.Player` giving `PlaybackStatus` and
-  `xesam:title` in `Metadata`, and the browser putting that title into the
+  `xesam:title` in `Metadata` (a program whose player says `Paused` counts
+  as silent: Chromium's stream stays uncorked for seconds after a pause),
+  `busctl --user monitor` giving its `PropertiesChanged` signals, and the browser putting that title into the
   title of the window (seen with Chromium; a tab behind another, or two
   streams playing at once, fall back to every workspace of the program).
 - Tests: `bash tests/run.sh` (made-up sound server, windows and processes;

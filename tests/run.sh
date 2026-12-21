@@ -35,6 +35,7 @@ cat >"$t/bin/busctl" <<'S'
 #!/bin/bash
 said="$(dirname "$0")/../player"
 case "$*" in
+  *monitor*) touch "$said.changes"; exec tail -n0 -f "$said.changes" ;;
   *" list") echo '[{"name":"org.freedesktop.DBus","pid":1},{"name":":1.5","pid":300},{"name":"org.mpris.MediaPlayer2.browser.instance300","pid":300}]' ;;
   *GetAll*)
     [[ -f $said ]] || { echo '{"type":"a{sv}","data":[{"PlaybackStatus":{"type":"s","data":"Stopped"},"Metadata":{"type":"a{sv}","data":{}}}]}'; exit; }
@@ -102,8 +103,12 @@ echo "Playing Some Other Song" >"$t/player"
 check "a title in no window's title (a tab behind another): each workspace again" \
   '{"1":"on","3":"on","5":"on","7":"on"}' "$("$tool" status)"
 echo "Paused A Long Song" >"$t/player"
-check "a title just paused still places the stream, which runs on for a moment" \
-  '{"3":"on","5":"on","7":"on"}' "$("$tool" status)"
+check "a browser that says it is paused shows nothing, though its stream runs on" \
+  '{"3":"on","5":"on"}' "$("$tool" status)"
+"$tool" mute 7
+check "paused and muted, it keeps the crossed mark on the workspace of its window" \
+  '{"3":"on","5":"on","7":"muted"}' "$("$tool" status)"
+"$tool" unmute 7
 echo "Playing Browser" >"$t/player"
 check "a title in the titles of both windows marks both" \
   '{"1":"on","3":"on","5":"on","7":"on"}' "$("$tool" status)"
@@ -122,6 +127,9 @@ sleep 1
 check "watch: when the title stops matching, the mark stays where it was for a moment" '{"3":"on","5":"on","7":"on"}' "$(tail -n1 "$t/watched")"
 sleep 5 # the next look comes within three seconds, the wait for a title is two
 check "watch: and then every workspace of the browser is marked" '{"1":"on","3":"on","5":"on","7":"on"}' "$(tail -n1 "$t/watched")"
+echo "Paused A Long Song" >"$t/player"; echo changed >>"$t/player.changes"
+sleep 0.8
+check "watch: a pause is shown as soon as the browser says it" '{"3":"on","5":"on"}' "$(tail -n1 "$t/watched")"
 kill "$watcher"; wait "$watcher" 2>/dev/null || true
 echo "Playing Browser" >"$t/player"
 rm "$t/plays"

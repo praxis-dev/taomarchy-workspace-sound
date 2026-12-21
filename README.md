@@ -8,7 +8,7 @@ workspace.
 - A right click (or middle click) on that number mutes everything that
   workspace plays; the speaker is then crossed out and dim. The same click
   brings the sound back. A left click goes to the workspace, as before.
-- A paused player shows nothing. A muted workspace keeps its crossed speaker
+- A paused player shows nothing, from the moment it is paused. A muted workspace keeps its crossed speaker
   also while its player is paused, so the mute is not forgotten.
 - A browser with windows on several workspaces marks the one whose window
   plays, as long as the playing tab is the tab in front of its window. When

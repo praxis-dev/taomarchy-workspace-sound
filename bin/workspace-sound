@@ -17,8 +17,10 @@ several workspaces (a browser), the window that plays is told by its title:
 the program says what it plays over MPRIS, and the window whose title holds
 that title is the one. When that tells nothing (no MPRIS, a tab playing behind
 another, several streams playing at once), the stream counts for each of the
-program's workspaces. A paused stream makes no sound; a muted one stays
-listed, so that it can be unmuted.
+program's workspaces. A paused stream makes no sound, and neither does the
+one stream of a program that says over MPRIS that it is paused (a browser's
+stream runs on for some seconds after a pause); a muted one stays listed, so
+that it can be unmuted.
 
 For tests: WORKSPACE_SOUND_FAKE names a JSON file used in place of the sound
 server and the window list: {"<workspace id>": "on" | "muted"}.
@@ -130,12 +132,29 @@ def players():
             title = values["Metadata"]["data"]["xesam:title"]["data"]
         except (KeyError, IndexError, TypeError):
             continue
-        if isinstance(title, str) and title.strip():
-            found.append((pid, status, title.strip()))
+        found.append((pid, status, title.strip() if isinstance(title, str) else ""))
     return found
 
 
-def narrow(found):
+def players_of(program, known):
+    unit = program if isinstance(program, str) else unit_of(program)
+    return [p for p in known if p[0] == program or (unit and unit_of(p[0]) == unit)]
+
+
+def hush(found, known):
+    """A program that says it is paused makes no sound, though its stream runs on for some seconds."""
+    live = {}
+    for stream in found:
+        if stream[2]:
+            live.setdefault(stream[5], []).append(stream)
+    for program, group in live.items():
+        statuses = {status for _, status, _ in players_of(program, known)}
+        # one stream only: a second one is something else playing in the same program
+        if len(group) == 1 and "Paused" in statuses and "Playing" not in statuses:
+            group[0][2] = False
+
+
+def narrow(found, known):
     """Put the streams of a program with windows on several workspaces on the workspace of the window that plays."""
     groups = {}
     for stream in found:
@@ -144,13 +163,11 @@ def narrow(found):
     UNSURE.clear()
     if not groups:
         return
-    known = players()
     for program, group in groups.items():
-        unit = program if isinstance(program, str) else unit_of(program)
-        mine = [p for p in known if p[0] == program or (unit and unit_of(p[0]) == unit)]
+        mine = players_of(program, known)
 
         def spaces_playing(windows, playing_only):
-            titles = [title for _, status, title in mine if status == "Playing" or not playing_only]
+            titles = [title for _, status, title in mine if title and (status == "Playing" or not playing_only)]
             return sorted({ws for ws, window_title in windows if any(t in window_title for t in titles)})
 
         # one title cannot place two streams that play at once
@@ -191,10 +208,13 @@ def streams():
         if wins:
             name = props.get("application.name") or props.get("application.process.binary") or props.get("media.name") or "?"
             spaces = list(dict.fromkeys(ws for ws, _ in wins))
-            found.append((to_int(s.get("index")), spaces, not s.get("corked", False), bool(s.get("mute", False)), name,
-                          program, wins))
-    narrow(found)
-    return [stream[:5] for stream in found]
+            found.append([to_int(s.get("index")), spaces, not s.get("corked", False), bool(s.get("mute", False)), name,
+                          program, wins])
+    if any(stream[2] or len(stream[1]) > 1 for stream in found):
+        known = players()
+        narrow(found, known)
+        hush(found, known)
+    return [tuple(stream[:5]) for stream in found]
 
 
 def read_fake():
@@ -296,8 +316,17 @@ def watch():
         events = subprocess.Popen(["pactl", "subscribe"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                   preexec_fn=die_with_parent)
 
+        # what the players say (playing, paused, the title) changes without a word from the sound server
+        said = subprocess.Popen(["busctl", "--user", "monitor", "--match",
+                                 "type='signal',interface='org.freedesktop.DBus.Properties',"
+                                 "member='PropertiesChanged',path='/org/mpris/MediaPlayer2'"],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, preexec_fn=die_with_parent)
+        said_fd = said.stdout.fileno()
+        fds = [events.stdout.fileno(), said_fd]
+
         def end(*_):
             events.kill()
+            said.kill()
             os._exit(0)
 
         signal.signal(signal.SIGTERM, end)
@@ -308,7 +337,13 @@ def watch():
             # with streams about, look again every few seconds: a window may
             # have moved to another workspace, which the sound server never says
             wait = 0.2 if dirty else 0.25 if waiting else (3 if last or placed else None)
-            ready, _, _ = select.select([fd], [], [], wait)
+            ready, _, _ = select.select(fds, [], [], wait)
+            if said_fd in ready:
+                if os.read(said_fd, 65536):
+                    dirty = True
+                else:
+                    fds.remove(said_fd)  # no monitor: the look every few seconds is left
+                continue
             if ready:
                 chunk = os.read(fd, 65536)
                 if not chunk:
@@ -322,6 +357,8 @@ def watch():
                 last = now
                 emit(now)
         events.wait()
+        said.kill()
+        said.wait()
         time.sleep(2)  # the sound server went away; wait for it to return
 
 
