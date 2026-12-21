@@ -14,10 +14,13 @@ workspace.
   comes out, and for two seconds after. A muted workspace keeps its crossed speaker
   also while its player is paused, so the mute is not forgotten.
 - A browser with windows on several workspaces marks the one whose window
-  plays, as long as the playing tab is the tab in front of its window. When
-  that cannot be told (the playing tab is behind another, two tabs play at
-  once, the program does not say what it plays), each of its workspaces is
-  marked: a mark too many rather than none.
+  plays, as long as the playing tab is the tab in front of its window. The
+  sound of a message in a chat web app marks the workspace of that app's
+  window: the notification that comes with the sound names the site. When
+  the window cannot be told (the playing tab is behind another, two tabs
+  play at once, the program does not say what it plays), each of its
+  workspaces is marked once the sound has lasted two seconds: a mark too
+  many rather than none for music, and no mark for a short sound.
 - Only the streams of that workspace are muted. The volume, the output and
   other workspaces stay as they are.
 - Made and tested on Omarchy 4.6.1.
@@ -84,7 +87,12 @@ In sound mixers these listeners show as recordings named `workspace-sound`.
 The sound server knows the program, not the window. For a program with
 windows on several workspaces the window comes from MPRIS, where browsers
 and players publish the title of what they play: the window whose title
-contains that title is the one that plays.
+contains that title is the one that plays. A short sound has no title; when
+the program sends a desktop notification as the sound begins, and the text
+of the notification starts with a site (browsers put it there), the window
+whose class or title holds the site's name is the one. For that the watcher
+reads the notifications passing on the session bus; it keeps the sender and
+the site of each for ten seconds and nothing else.
 
 The widget is not stored here. `rebuild` makes it from the workspaces widget
 packaged with Omarchy, or from your own copy of that widget when you have

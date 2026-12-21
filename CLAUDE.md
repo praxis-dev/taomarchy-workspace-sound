@@ -28,7 +28,14 @@ models, no accounts, no lists of what one person has installed.
   as silent: Chromium's stream stays uncorked for seconds after a pause),
   `busctl --user monitor` giving its `PropertiesChanged` signals, and the browser putting that title into the
   title of the window (seen with Chromium; a tab behind another, or two
-  streams playing at once, fall back to every workspace of the program).
+  streams playing at once, fall back to every workspace of the program,
+  after two seconds of sound). For a short sound (a chat web app's message):
+  `busctl --user --json=short monitor` printing one JSON object a line for
+  each `Notify` call, with `sender` and `payload.data[4]` the body; the
+  browser starting the body with the site, as `<a href="https://site/">`
+  (when the notification server has `body-hyperlinks`) or bare; the site
+  in the class of a web app's window (`chrome-<site>__-Default`) or its
+  name in a tab's title. Not seen live yet with a real message.
 - Whether a stream sounds: `parec --monitor-stream=<index>` gives the
   stream's own samples (zeros for silence and for a muted stream). The
   listener's node is named `quickshell-peak-monitor`, the name Omarchy's

@@ -26,7 +26,7 @@ proc 400 1 session.slice/daemon.service
 cat >"$t/bin/hyprctl" <<'S'
 #!/bin/bash
 echo '[{"pid":100,"workspace":{"id":3}},{"pid":200,"workspace":{"id":5}},
-       {"pid":300,"workspace":{"id":1},"title":"New Tab - Browser"},
+       {"pid":300,"workspace":{"id":1},"title":"New Tab - Browser","class":"browser-chat.example__-Default"},
        {"pid":300,"workspace":{"id":7},"title":"(2) A Long Song - Videos - Browser"},
        {"pid":500,"workspace":{"id":-98}}]'
 S
@@ -44,20 +44,23 @@ case "$*" in
 esac
 S
 # streams: 1 player (playing), 2 game (playing, pid known only to the client
-# record), 3 browser (paused), 4 daemon, 5 second stream of the game
+# record), 3 browser (paused), 4 daemon, 5 second stream of the game, 6 a
+# second stream of the browser, there while the file "ding" is
 cat >"$t/bin/pactl" <<'S'
 #!/bin/bash
 state="$(dirname "$0")/../mutes"
 muted() { grep -qx "$1" "$state" 2>/dev/null && echo true || echo false; }
 # the browser's stream is paused until the file "plays" is there
 paused3=$([[ -f "$(dirname "$0")/../plays" ]] && echo false || echo true)
+ding=""
+[[ -f "$(dirname "$0")/../ding" ]] && ding=',{"index":6,"client":"13","corked":false,"mute":false,"properties":{"application.process.id":"301"}}'
 case "$*" in
   "-f json list sink-inputs")
     echo "[{\"index\":1,\"client\":\"11\",\"corked\":false,\"mute\":$(muted 1),\"properties\":{\"application.process.id\":\"102\",\"application.name\":\"player\"}},
            {\"index\":2,\"client\":\"12\",\"corked\":false,\"mute\":$(muted 2),\"properties\":{\"application.process.id\":\"7\"}},
            {\"index\":3,\"client\":\"13\",\"corked\":$paused3,\"mute\":$(muted 3),\"properties\":{\"application.process.id\":\"301\"}},
            {\"index\":4,\"client\":\"14\",\"corked\":false,\"mute\":$(muted 4),\"properties\":{\"application.process.id\":\"400\"}},
-           {\"index\":5,\"client\":\"12\",\"corked\":true,\"mute\":$(muted 5),\"properties\":{}}]" ;;
+           {\"index\":5,\"client\":\"12\",\"corked\":true,\"mute\":$(muted 5),\"properties\":{}}$ding]" ;;
   "-f json list clients")
     echo '[{"index":12,"properties":{"pipewire.sec.pid":"250"}},{"index":11,"properties":{}}]' ;;
   subscribe) exec sleep 30 ;;
@@ -159,6 +162,25 @@ check "watch: and then loses it" '{"3":"on","5":"on"}' "$(tail -n1 "$t/watched")
 printf '%s\n' 1 2 3 >"$t/loud"
 sleep 0.6
 check "watch: the mark is back as soon as it sounds again" '{"3":"on","5":"on","7":"on"}' "$(tail -n1 "$t/watched")"
+# a second sound in the browser, beside the music
+printf '%s\n' 1 2 3 6 >"$t/loud"
+touch "$t/ding"; echo changed >>"$t/player.changes"
+sleep 1.2
+check "watch: a sound that only began, from a window that cannot be told, marks nothing and leaves the music's mark" '{"3":"on","5":"on","7":"on"}' "$(tail -n1 "$t/watched")"
+printf '%s\n' '{"type":"method_call","sender":":1.5","member":"Notify","payload":{"type":"susssasa{sv}i","data":["Browser",0,"","Someone","<a href=\"https://chat.example/\">chat.example</a>\n\nhello",[],{},-1]}}' >>"$t/player.changes"
+sleep 0.8
+check "watch: a notification the browser sent as it began names the site: the workspace of that site's window is marked" '{"1":"on","3":"on","5":"on","7":"on"}' "$(tail -n1 "$t/watched")"
+sleep 3
+check "watch: and stays marked while the sound lasts" '{"1":"on","3":"on","5":"on","7":"on"}' "$(tail -n1 "$t/watched")"
+rm "$t/ding"; echo changed >>"$t/player.changes"
+sleep 0.8
+check "watch: the sound over, its mark goes" '{"3":"on","5":"on","7":"on"}' "$(tail -n1 "$t/watched")"
+touch "$t/ding"; echo changed >>"$t/player.changes"
+sleep 1.2
+check "watch: the same sound without a notification marks nothing at first" '{"3":"on","5":"on","7":"on"}' "$(tail -n1 "$t/watched")"
+sleep 2.5
+check "watch: two lasting sounds that cannot be told apart mark every workspace of the browser" '{"1":"on","3":"on","5":"on","7":"on"}' "$(tail -n1 "$t/watched")"
+rm "$t/ding"; printf '%s\n' 1 2 3 >"$t/loud"
 kill "$watcher"; wait "$watcher" 2>/dev/null || true
 echo "Playing Browser" >"$t/player"
 rm "$t/plays"

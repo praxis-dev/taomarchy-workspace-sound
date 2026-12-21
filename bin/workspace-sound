@@ -16,8 +16,12 @@ that left its launcher's process tree). When the program has windows on
 several workspaces (a browser), the window that plays is told by its title:
 the program says what it plays over MPRIS, and the window whose title holds
 that title is the one. When that tells nothing (no MPRIS, a tab playing behind
-another, several streams playing at once), the stream counts for each of the
-program's workspaces. A paused stream makes no sound, and neither does the
+another, several streams playing at once), `watch` has a second clue: a
+desktop notification the program sent as the sound began (a message in a chat
+web app) names its site, and the window whose class or title holds the site's
+name is the one. With no clue at all the stream counts for each of the
+program's workspaces, in `watch` only once it has sounded for two seconds: a
+short sound from a window that cannot be told marks nothing. A paused stream makes no sound, and neither does the
 one stream of a program that says over MPRIS that it is paused (a browser's
 stream runs on for some seconds after a pause), and neither does a stream
 that carries only silence (a call app keeps such streams open): each stream
@@ -30,6 +34,7 @@ server and the window list: {"<workspace id>": "on" | "muted"}.
 import array
 import json
 import os
+import re
 import select
 import signal
 import subprocess
@@ -44,6 +49,20 @@ UNSURE = set()
 # every workspace of the program: a browser names the title a moment after
 # the sound starts.
 PATIENCE = 2.0
+# A notification tells the window of a stream that began to sound at most
+# NEAR seconds after it, or EARLY seconds before.
+NEAR = 3.0
+EARLY = 1.0
+# Notifications of the last seconds, from the programs that sent them:
+# (when, process, site). Filled by `watch`.
+NOTES = []
+# Streams whose window a notification told: stream: site. A browser's stream
+# belongs to one page for as long as it lives.
+PINNED = {}
+# When each stream began to sound, for `watch`: stream: time.
+BEGAN = {}
+# Parts of a site's name that name nobody.
+GENERIC = {"www", "app", "web", "my", "m", "mail", "com", "org", "net", "io", "co", "dev", "ai", "so", "site", "uk"}
 # A stream that the sound server calls playing may carry nothing: a call app
 # keeps its streams open and silent all day. So every such stream is listened
 # to, and it counts as playing only while it carries sound. QUIET is how long
@@ -108,7 +127,7 @@ def stream_pids(stream, clients):
 
 
 def windows_of(pids, windows, units):
-    """The program these processes are part of, and its windows: (program, [(workspace, title)])."""
+    """The program these processes are part of, and its windows: (program, [(workspace, title, class)])."""
     for pid in pids:
         seen = set()
         at = pid
@@ -153,6 +172,62 @@ def players_of(program, known):
     return [p for p in known if p[0] == program or (unit and unit_of(p[0]) == unit)]
 
 
+def site_of(body):
+    """The site a browser's notification came from: it heads the text, as a link or bare."""
+    head = body.strip().split("\n", 1)[0].strip()
+    link = re.match(r'<a\s[^>]*href="[a-z]+://([^/":]+)', head)
+    if link:
+        return link.group(1).lower()
+    return head.lower() if re.fullmatch(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+", head) else ""
+
+
+def note(line):
+    """Keep a notification a program sent, with its site; true when the line was one."""
+    try:
+        message = json.loads(line)
+        if message.get("member") != "Notify":
+            return False
+        site = site_of(str(message["payload"]["data"][4]))
+        sender = message.get("sender")
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        return False
+    if site:
+        for entry in run_json(["busctl", "--user", "--json=short", "list"]):
+            if isinstance(entry, dict) and entry.get("name") == sender and to_int(entry.get("pid")) > 1:
+                NOTES.append((time.monotonic(), to_int(entry.get("pid")), site))
+    return True
+
+
+def site_spaces(site, windows):
+    """The workspaces of the windows that show this site: its name is in their class or title."""
+    names = [site] + [part for part in site.split(".") if len(part) >= 4 and part not in GENERIC][:1]
+    for name in names:
+        spaces = sorted({ws for ws, title, cls in windows if name in cls.lower() or name in title.lower()})
+        if spaces:
+            return spaces
+    return []
+
+
+def pin(program, group):
+    """Give each notification of this program to the stream that began to sound with it."""
+    unit = program if isinstance(program, str) else unit_of(program)
+    for entry in list(NOTES):
+        when, pid, site = entry
+        if pid != program and not (unit and unit_of(pid) == unit):
+            continue
+        # the sound comes with the notification or after it; it is heard here a moment late
+        near = [s for s in group if s[2] and s[0] not in PINNED and s[0] in BEGAN
+                and -EARLY <= BEGAN[s[0]] - when <= NEAR and site_spaces(site, s[6])]
+        if near:
+            PINNED[min(near, key=lambda s: abs(BEGAN[s[0]] - when))[0]] = site
+            NOTES.remove(entry)
+
+
+def pinned_spaces(stream):
+    """Where a notification puts this stream."""
+    return site_spaces(PINNED[stream[0]], stream[6]) if stream[0] in PINNED else []
+
+
 def hush(found, known):
     """A program that says it is paused makes no sound, though its stream runs on for some seconds."""
     live = {}
@@ -180,23 +255,39 @@ def narrow(found, known):
 
         def spaces_playing(windows, playing_only):
             titles = [title for _, status, title in mine if title and (status == "Playing" or not playing_only)]
-            return sorted({ws for ws, window_title in windows if any(t in window_title for t in titles)})
+            return sorted({ws for ws, window_title, _ in windows if any(t in window_title for t in titles)})
 
-        # one title cannot place two streams that play at once
-        live = [s for s in group if s[2]]
-        if len(live) == 1:
-            chosen, playing_only = live[0], True
-        elif len(group) == 1:
+        # a notification places its stream whatever else plays
+        pin(program, group)
+        live = []
+        for stream in group:
+            spaces = pinned_spaces(stream) if stream[2] else []
+            if spaces:
+                stream[1][:] = spaces
+            elif stream[2]:
+                live.append(stream)
+        # one title cannot place two streams that play at once; a stream that
+        # only began is not counted yet: a short sound beside the music
+        # leaves the music where it is
+        settled = live if len(live) == 1 else [s for s in live if not FRESH(s[0])]
+        UNSURE.update(s[0] for s in live if len(settled) != 1 or s is not settled[0])
+        if len(settled) == 1:
+            chosen, playing_only = settled[0], True
+        elif len(group) == 1 and not live and not group[0][2]:
             chosen, playing_only = group[0], False
         else:
-            UNSURE.update(s[0] for s in live)
             continue
         # a title just paused still tells the window: the stream runs on for a moment after a pause
-        spaces = spaces_playing(chosen[6], playing_only) or spaces_playing(chosen[6], False)
+        spaces = spaces_playing(chosen[6], playing_only) or (len(live) == 1 and spaces_playing(chosen[6], False))
         if spaces:
             chosen[1][:] = spaces
         elif chosen[2]:
             UNSURE.add(chosen[0])
+
+
+def FRESH(index):
+    """Whether a stream only began to sound; `watch` puts its own answer here."""
+    return False
 
 
 def listener(index):
@@ -272,7 +363,7 @@ class Meters:
         """Listen to exactly these streams from now on; the ones that carry no sound now."""
         for index in set(self.procs) - set(indices):
             self.stop(index)
-        for known in (self.heard, self.got, self.deaf):
+        for known in (self.heard, self.got, self.deaf, BEGAN):
             for index in set(known) - set(indices):
                 known.discard(index) if isinstance(known, set) else known.pop(index)
         for index in indices:
@@ -300,7 +391,15 @@ class Meters:
             return False
         was = self.audible(index)
         self.heard[index] = time.monotonic()
+        if not was:
+            BEGAN[index] = self.heard[index]
         return not was
+
+    def lasted(self, index):
+        """For how long this stream has sounded without a silence."""
+        if index in self.deaf:
+            return time.monotonic() - BEGAN.setdefault(index, time.monotonic())
+        return self.heard[index] - BEGAN[index] if index in BEGAN and self.audible(index) else 0
 
     def next_silence(self):
         """When the first of the sounding streams will count as silent, if it stays so."""
@@ -320,7 +419,7 @@ def streams(silent=sample):
         ws = to_int((w.get("workspace") or {}).get("id"))
         pid = to_int(w.get("pid"))
         if ws > 0 and pid > 1 and w.get("mapped", True):
-            windows.setdefault(pid, []).append((ws, str(w.get("title") or "")))
+            windows.setdefault(pid, []).append((ws, str(w.get("title") or ""), str(w.get("class") or "")))
     units = {}
     found = []
     for s in inputs:
@@ -328,7 +427,7 @@ def streams(silent=sample):
         program, wins = windows_of(stream_pids(s, clients), windows, units)
         if wins:
             name = props.get("application.name") or props.get("application.process.binary") or props.get("media.name") or "?"
-            spaces = list(dict.fromkeys(ws for ws, _ in wins))
+            spaces = list(dict.fromkeys(w[0] for w in wins))
             found.append([to_int(s.get("index")), spaces, not s.get("corked", False), bool(s.get("mute", False)), name,
                           program, wins])
     # a muted stream gives its listener nothing: it plays if the sound server says so
@@ -403,31 +502,31 @@ def watch():
     # listener may stay behind
     die_with_parent()
     placed = {}  # stream: the workspaces it was last surely on
-    since = [None]  # when the streams now unsure became so
     meters = Meters()
+    global FRESH
+    FRESH = lambda index: meters.lasted(index) < PATIENCE
     about = [False]  # whether there are streams at all
 
     def look():
         """The state to show, and whether a stream is still waited for."""
+        NOTES[:] = [entry for entry in NOTES if time.monotonic() - entry[0] < 10][-20:]
         found = streams(meters.silent)
         unsure = UNSURE & {s[0] for s in found}
-        if not unsure:
-            since[0] = None
-        elif since[0] is None:
-            since[0] = time.monotonic()
-        waiting = bool(unsure) and time.monotonic() - since[0] < PATIENCE
+        waiting = False
         shown = []
         for s in found:
             if s[0] not in unsure:
                 # a silent stream is not placed yet: its program may not have said what it plays
                 if s[2] or s[3]:
                     placed[s[0]] = s[1]
-            elif waiting:
+            elif meters.lasted(s[0]) < PATIENCE:
                 # not every workspace of the program yet: where it was, or nowhere
                 s = (s[0], placed.get(s[0], [])) + s[2:]
+                waiting = True
             shown.append(s)
-        for index in set(placed) - {s[0] for s in found}:
-            del placed[index]
+        for known in (placed, PINNED):
+            for index in set(known) - {s[0] for s in found}:
+                del known[index]
         about[0] = bool(found)
         return status(shown), waiting
 
@@ -448,13 +547,16 @@ def watch():
                                   preexec_fn=die_with_parent)
 
         # what the players say (playing, paused, the title) changes without a word from the sound server
-        said = subprocess.Popen(["busctl", "--user", "monitor", "--match",
+        # and a notification may tell which window a sound came from
+        said = subprocess.Popen(["busctl", "--user", "--json=short", "monitor", "--match",
                                  "type='signal',interface='org.freedesktop.DBus.Properties',"
-                                 "member='PropertiesChanged',path='/org/mpris/MediaPlayer2'"],
+                                 "member='PropertiesChanged',path='/org/mpris/MediaPlayer2'", "--match",
+                                 "type='method_call',interface='org.freedesktop.Notifications',member='Notify'"],
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, preexec_fn=die_with_parent)
         said_fd = said.stdout.fileno()
         fd = events.stdout.fileno()
         fds = [fd, said_fd]
+        rest = b""
 
         def end(*_):
             events.kill()
@@ -478,8 +580,13 @@ def watch():
             ready, _, _ = select.select(fds + list(metered), [], [], wait)
             for one in ready:
                 if one == said_fd:
-                    if os.read(said_fd, 65536):
-                        soon(0.2)
+                    chunk = os.read(said_fd, 1 << 20)
+                    if chunk:
+                        *lines, rest = (rest + chunk).split(b"\n")
+                        told = [note(line.decode("utf-8", "replace")) for line in lines]
+                        # a notification matters only while a stream is about
+                        if not all(told) or about[0]:
+                            soon(0.2)
                     else:
                         fds.remove(said_fd)  # no monitor: the look every few seconds is left
                 elif one == fd:
