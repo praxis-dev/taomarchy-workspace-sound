@@ -102,8 +102,8 @@ echo "Playing Some Other Song" >"$t/player"
 check "a title in no window's title (a tab behind another): each workspace again" \
   '{"1":"on","3":"on","5":"on","7":"on"}' "$("$tool" status)"
 echo "Paused A Long Song" >"$t/player"
-check "a paused title does not place a stream that plays" \
-  '{"1":"on","3":"on","5":"on","7":"on"}' "$("$tool" status)"
+check "a title just paused still places the stream, which runs on for a moment" \
+  '{"3":"on","5":"on","7":"on"}' "$("$tool" status)"
 echo "Playing Browser" >"$t/player"
 check "a title in the titles of both windows marks both" \
   '{"1":"on","3":"on","5":"on","7":"on"}' "$("$tool" status)"

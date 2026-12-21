@@ -162,7 +162,8 @@ def narrow(found):
         else:
             UNSURE.update(s[0] for s in live)
             continue
-        spaces = spaces_playing(chosen[6], playing_only)
+        # a title just paused still tells the window: the stream runs on for a moment after a pause
+        spaces = spaces_playing(chosen[6], playing_only) or spaces_playing(chosen[6], False)
         if spaces:
             chosen[1][:] = spaces
         elif chosen[2]:
