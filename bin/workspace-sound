@@ -175,7 +175,19 @@ def emit(state):
     print(json.dumps(state, sort_keys=True, separators=(",", ":")), flush=True)
 
 
+def die_with_parent():
+    """Ask the kernel to end this process when its parent goes, however it goes."""
+    try:
+        import ctypes
+        ctypes.CDLL(None).prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
+    except (OSError, AttributeError):
+        pass
+
+
 def watch():
+    # the bar that reads this may be killed outright; neither this nor its
+    # listener may stay behind
+    die_with_parent()
     last = status()
     emit(last)
     if FAKE:
@@ -186,7 +198,8 @@ def watch():
                 last = now
                 emit(now)
     while True:
-        events = subprocess.Popen(["pactl", "subscribe"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        events = subprocess.Popen(["pactl", "subscribe"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  preexec_fn=die_with_parent)
 
         def end(*_):
             events.kill()
