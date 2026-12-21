@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""Which workspace makes sound, and a mute switch for each workspace.
+
+  workspace-sound status         one JSON line: {"<workspace id>": "on" | "muted", ...}
+  workspace-sound status -v      the streams behind it, one per line
+  workspace-sound watch          the same JSON line, again whenever it changes
+  workspace-sound toggle <id>    mute every stream of that workspace, or unmute them
+  workspace-sound mute <id>      mute them
+  workspace-sound unmute <id>    unmute them
+
+A stream belongs to the workspace of the window of the program that plays it.
+The program is found from the stream's process: the process itself or one of
+its parents owns a window (a player in a terminal, a game under its launcher),
+or, failing that, a window's process runs in the same systemd unit (a game
+that left its launcher's process tree). A stream whose program has windows on
+several workspaces counts for each of them. A paused stream makes no sound;
+a muted one stays listed, so that it can be unmuted.
+
+For tests: WORKSPACE_SOUND_FAKE names a JSON file used in place of the sound
+server and the window list: {"<workspace id>": "on" | "muted"}.
+"""
+import json
+import os
+import select
+import signal
+import subprocess
+import sys
+import time
+
+PROC = os.environ.get("WORKSPACE_SOUND_PROC", "/proc")
+FAKE = os.environ.get("WORKSPACE_SOUND_FAKE", "")
+
+
+def run_json(command):
+    try:
+        out = subprocess.run(command, capture_output=True, text=True, timeout=5).stdout
+        return json.loads(out) if out.strip() else []
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return []
+
+
+def parent_of(pid):
+    try:
+        with open(f"{PROC}/{pid}/stat") as f:
+            # the name, in brackets, may hold spaces and brackets itself
+            return int(f.read().rsplit(")", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
+def unit_of(pid):
+    """The systemd unit a process runs in, when it is one of an app's own."""
+    try:
+        with open(f"{PROC}/{pid}/cgroup") as f:
+            path = f.read().strip().rsplit(":", 1)[-1]
+    except OSError:
+        return ""
+    last = path.rsplit("/", 1)[-1]
+    # app-*.scope and app-*.service hold one app; the session's own units hold everything
+    return path if last.startswith("app-") else ""
+
+
+def to_int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def stream_pids(stream, clients):
+    """The processes a stream may belong to, the surest first."""
+    props = stream.get("properties") or {}
+    client = clients.get(str(stream.get("client", ""))) or clients.get(str(props.get("client.id", ""))) or {}
+    # pipewire.sec.pid is what the kernel says about the other end of the
+    # socket; application.process.id is what the program says about itself,
+    # which inside a sandbox is a number of the sandbox
+    found = []
+    for source in (client, props):
+        for key in ("pipewire.sec.pid", "application.process.id"):
+            pid = to_int(source.get(key))
+            if pid > 1 and pid not in found:
+                found.append(pid)
+    return found
+
+
+def workspaces_of(pids, windows, units):
+    """The workspaces of the windows of the program these processes are part of."""
+    for pid in pids:
+        seen = set()
+        at = pid
+        while at > 1 and at not in seen:
+            if at in windows:
+                return windows[at]
+            seen.add(at)
+            at = parent_of(at)
+    for pid in pids:
+        unit = unit_of(pid)
+        if not unit:
+            continue
+        if unit not in units:
+            units[unit] = sorted({ws for wpid, spaces in windows.items() if unit_of(wpid) == unit for ws in spaces})
+        if units[unit]:
+            return units[unit]
+    return []
+
+
+def streams():
+    """Every stream of a program with a window: (index, workspaces, playing, muted, name)."""
+    inputs = run_json(["pactl", "-f", "json", "list", "sink-inputs"])
+    if not inputs:
+        return []
+    clients = {str(c.get("index")): c.get("properties") or {} for c in run_json(["pactl", "-f", "json", "list", "clients"])}
+    windows = {}
+    for w in run_json(["hyprctl", "clients", "-j"]):
+        ws = to_int((w.get("workspace") or {}).get("id"))
+        pid = to_int(w.get("pid"))
+        if ws > 0 and pid > 1 and w.get("mapped", True):
+            windows.setdefault(pid, [])
+            if ws not in windows[pid]:
+                windows[pid].append(ws)
+    units = {}
+    found = []
+    for s in inputs:
+        props = s.get("properties") or {}
+        spaces = workspaces_of(stream_pids(s, clients), windows, units)
+        if spaces:
+            name = props.get("application.name") or props.get("application.process.binary") or props.get("media.name") or "?"
+            found.append((to_int(s.get("index")), spaces, not s.get("corked", False), bool(s.get("mute", False)), name))
+    return found
+
+
+def read_fake():
+    try:
+        with open(FAKE) as f:
+            return {str(k): v for k, v in json.load(f).items() if v in ("on", "muted")}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def status():
+    if FAKE:
+        return read_fake()
+    result = {}
+    for _, spaces, playing, muted, _ in streams():
+        for ws in spaces:
+            key = str(ws)
+            if playing and not muted:
+                result[key] = "on"
+            elif muted and result.get(key) != "on":
+                result[key] = "muted"
+    return result
+
+
+def switch(ws, how):
+    if FAKE:
+        state = read_fake()
+        now = state.get(str(ws))
+        if now:
+            state[str(ws)] = "muted" if how == "mute" or (how == "toggle" and now == "on") else "on"
+            with open(FAKE, "w") as f:
+                json.dump(state, f)
+        return 0
+    mine = [s for s in streams() if ws in s[1]]
+    if not mine:
+        return 1
+    if how == "toggle":
+        # anything to hear: silence it all; all silent already: bring it back
+        how = "mute" if any(not muted for _, _, _, muted, _ in mine) else "unmute"
+    for index, _, _, _, _ in mine:
+        subprocess.run(["pactl", "set-sink-input-mute", str(index), "1" if how == "mute" else "0"], check=False)
+    return 0
+
+
+def emit(state):
+    print(json.dumps(state, sort_keys=True, separators=(",", ":")), flush=True)
+
+
+def watch():
+    last = status()
+    emit(last)
+    if FAKE:
+        while True:
+            time.sleep(0.5)
+            now = status()
+            if now != last:
+                last = now
+                emit(now)
+    while True:
+        events = subprocess.Popen(["pactl", "subscribe"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+        def end(*_):
+            events.kill()
+            os._exit(0)
+
+        signal.signal(signal.SIGTERM, end)
+        signal.signal(signal.SIGHUP, end)
+        fd = events.stdout.fileno()
+        dirty, alive = True, True
+        while alive:
+            # with streams about, look again every few seconds: a window may
+            # have moved to another workspace, which the sound server never says
+            wait = 0.2 if dirty else (3 if last else None)
+            ready, _, _ = select.select([fd], [], [], wait)
+            if ready:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    alive = False
+                elif b"sink-input" in chunk:
+                    dirty = True
+                continue
+            dirty = False
+            now = status()
+            if now != last:
+                last = now
+                emit(now)
+        events.wait()
+        time.sleep(2)  # the sound server went away; wait for it to return
+
+
+def main(argv):
+    command = argv[1] if len(argv) > 1 else "status"
+    if command == "status":
+        if "-v" in argv[2:]:
+            for index, spaces, playing, muted, name in streams():
+                where = ", ".join(str(ws) for ws in spaces)
+                print(f"workspace {where}: {name} (stream {index}, {'playing' if playing else 'paused'}{', muted' if muted else ''})")
+        else:
+            emit(status())
+        return 0
+    if command == "watch":
+        try:
+            watch()
+        except (KeyboardInterrupt, BrokenPipeError):
+            pass
+        return 0
+    if command in ("toggle", "mute", "unmute") and len(argv) == 3 and to_int(argv[2]) > 0:
+        return switch(to_int(argv[2]), command)
+    print(__doc__.strip(), file=sys.stderr)
+    return 64
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

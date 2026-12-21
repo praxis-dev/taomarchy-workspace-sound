@@ -1,0 +1,37 @@
+# taomarchy-workspace-sound
+
+Public, open source, part of taomarchy (interface tweaks for Omarchy). Keep
+every detail of a real setup out of code, tests, commits and the README: no
+user or host names, no paths of a real home folder, no device or monitor
+models, no accounts, no lists of what one person has installed.
+
+- `bin/workspace-sound` (Python, standard library only) is the whole logic:
+  streams from `pactl -f json list sink-inputs` and `list clients`, windows
+  from `hyprctl clients -j`, parents and systemd units from `/proc`.
+  `rebuild` copies it beside the widget, so the widget never depends on the
+  link in `~/.local/bin`.
+- The widget is a patched copy of Omarchy's workspaces widget (`patch.py`,
+  every edit must match exactly once), built from another copy of that
+  widget among the user's plugins when there is one (`clonedFrom:
+  omarchy.workspaces`), else from the packaged one. The hook is named `zz-`
+  to run after the hooks that rebuild such copies.
+- Never edit `/usr/share/omarchy`.
+- What it stands on, to recheck after an Omarchy or PipeWire update: the
+  three places `patch.py` edits; `WidgetButton` passing the mouse button to
+  `onPressed` and having `foreground`, `fontFamily`, `tooltipText`; a stream's
+  process in `pipewire.sec.pid` of its client record or in
+  `application.process.id`; `corked` and `mute` in pactl's JSON.
+- Tests: `bash tests/run.sh` (made-up sound server, windows and processes;
+  nothing real is muted). The look of the marks:
+  `omarchy agent look plugin <built widget folder>`; the widget reads the real
+  state when it starts, so to see chosen states set `running: false` on
+  `soundWatch` in a scratch copy and pass `--set 'sound={"1":"on","4":"muted"}'`.
+- Testing with real sound: never through the speakers. Load a null sink
+  (`pactl load-module module-null-sink sink_name=test`), play a file of
+  silence into it from a terminal (`paplay --device=test silence.wav`), unload
+  the module after. Do not run `toggle` on a workspace where the user's own
+  program plays: mute your own stream by its index instead
+  (`pactl set-sink-input-mute`).
+- The bar inside `agent-workspace desktop` has no sound server: the widget
+  loads there but shows no marks.
+- The README is the user's page: what changes for them, install, uninstall.

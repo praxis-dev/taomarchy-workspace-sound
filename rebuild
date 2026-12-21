@@ -1,0 +1,54 @@
+#!/bin/bash
+# Builds the workspaces widget with the sound marks: a copy of Omarchy's
+# packaged widget, or of your own copy of it when you have one, with the
+# changes of patch.py and the `workspace-sound` program beside it. So it
+# follows every Omarchy update. Run by the post-update hook; safe to run by
+# hand at any time.
+set -euo pipefail
+
+SRC="${OMARCHY_PATH:-/usr/share/omarchy}/shell/plugins/bar/widgets"
+# WORKSPACE_SOUND_CONFIG: another Omarchy configuration folder, for tests.
+PLUGINS="${WORKSPACE_SOUND_CONFIG:-$HOME/.config/omarchy}/plugins"
+ID="${USER:-$(id -un)}.workspace-sound"
+HERE="$(dirname "$(readlink -f "$0")")"
+
+fail() {
+  local msg="Omarchy changed the workspaces widget. The previous build is still in use; the rebuild script needs an update."
+  echo "workspace-sound: $1" >&2
+  omarchy-notification-send "Workspace sound: rebuild failed" "$msg" 2>/dev/null || notify-send "Workspace sound: rebuild failed" "$msg" || true
+  exit 1
+}
+
+# The widget to build from: another copy of Omarchy's workspaces widget among
+# the user's plugins when there is one (its changes are kept), else the
+# packaged one.
+qml="$SRC/Workspaces.qml"
+manifest="$SRC/Workspaces.manifest.json"
+for m in "$PLUGINS"/*/manifest.json; do
+  [[ -f $m && -f ${m%/*}/Workspaces.qml ]] || continue
+  if [[ $(jq -r '.id' "$m") != "$ID" && $(jq -r '.omarchy.clonedFrom // ""' "$m") == omarchy.workspaces ]]; then
+    qml="${m%/*}/Workspaces.qml"
+    manifest="$m"
+    break
+  fi
+done
+[[ ${1:-} == --source ]] && { jq -r .id "$manifest"; exit 0; }
+
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+chmod 755 "$stage"
+cp "$qml" "$stage/Workspaces.qml"
+chmod u+w "$stage/Workspaces.qml"
+out=$(python3 "$HERE/patch.py" "$stage/Workspaces.qml") || fail "$out"
+install -m 755 "$HERE/bin/workspace-sound" "$stage/workspace-sound"
+
+jq --arg id "$ID" '
+  .id = $id | .name = "Workspaces with sound" | .barWidget.displayName = .name |
+  .omarchy = ((.omarchy // {}) + {clonedFrom: "omarchy.workspaces"}) | del(.omarchy.clonePaths)
+' "$manifest" >"$stage/manifest.json"
+
+mkdir -p "$PLUGINS/$ID"
+if [[ -n $(rsync -rc --perms --delete --itemize-changes "$stage/" "$PLUGINS/$ID/") ]]; then
+  echo "rebuilt $ID from $qml"
+  [[ -n ${WORKSPACE_SOUND_CONFIG:-} ]] || omarchy-shell -q shell rescanPlugins || true
+fi
