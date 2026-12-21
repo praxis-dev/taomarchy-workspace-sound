@@ -12,9 +12,13 @@ A stream belongs to the workspace of the window of the program that plays it.
 The program is found from the stream's process: the process itself or one of
 its parents owns a window (a player in a terminal, a game under its launcher),
 or, failing that, a window's process runs in the same systemd unit (a game
-that left its launcher's process tree). A stream whose program has windows on
-several workspaces counts for each of them. A paused stream makes no sound;
-a muted one stays listed, so that it can be unmuted.
+that left its launcher's process tree). When the program has windows on
+several workspaces (a browser), the window that plays is told by its title:
+the program says what it plays over MPRIS, and the window whose title holds
+that title is the one. When that tells nothing (no MPRIS, a tab playing behind
+another, several streams playing at once), the stream counts for each of the
+program's workspaces. A paused stream makes no sound; a muted one stays
+listed, so that it can be unmuted.
 
 For tests: WORKSPACE_SOUND_FAKE names a JSON file used in place of the sound
 server and the window list: {"<workspace id>": "on" | "muted"}.
@@ -83,14 +87,14 @@ def stream_pids(stream, clients):
     return found
 
 
-def workspaces_of(pids, windows, units):
-    """The workspaces of the windows of the program these processes are part of."""
+def windows_of(pids, windows, units):
+    """The program these processes are part of, and its windows: (program, [(workspace, title)])."""
     for pid in pids:
         seen = set()
         at = pid
         while at > 1 and at not in seen:
             if at in windows:
-                return windows[at]
+                return at, windows[at]
             seen.add(at)
             at = parent_of(at)
     for pid in pids:
@@ -98,10 +102,61 @@ def workspaces_of(pids, windows, units):
         if not unit:
             continue
         if unit not in units:
-            units[unit] = sorted({ws for wpid, spaces in windows.items() if unit_of(wpid) == unit for ws in spaces})
+            units[unit] = [w for wpid, wins in windows.items() if unit_of(wpid) == unit for w in wins]
         if units[unit]:
-            return units[unit]
-    return []
+            return unit, units[unit]
+    return None, []
+
+
+def players():
+    """What each program says it plays, over MPRIS: (process, status, title)."""
+    found = []
+    for entry in run_json(["busctl", "--user", "--json=short", "list"]):
+        name = str(entry.get("name") or "") if isinstance(entry, dict) else ""
+        pid = to_int(entry.get("pid")) if name else 0
+        if not name.startswith("org.mpris.MediaPlayer2.") or pid <= 1:
+            continue
+        answer = run_json(["busctl", "--user", "--timeout=1", "--json=short", "call", name, "/org/mpris/MediaPlayer2",
+                           "org.freedesktop.DBus.Properties", "GetAll", "s", "org.mpris.MediaPlayer2.Player"])
+        try:
+            values = answer["data"][0]
+            status = str(values["PlaybackStatus"]["data"])
+            title = values["Metadata"]["data"]["xesam:title"]["data"]
+        except (KeyError, IndexError, TypeError):
+            continue
+        if isinstance(title, str) and title.strip():
+            found.append((pid, status, title.strip()))
+    return found
+
+
+def narrow(found):
+    """Put the streams of a program with windows on several workspaces on the workspace of the window that plays."""
+    groups = {}
+    for stream in found:
+        if len(stream[1]) > 1:
+            groups.setdefault(stream[5], []).append(stream)
+    if not groups:
+        return
+    known = players()
+    for program, group in groups.items():
+        unit = program if isinstance(program, str) else unit_of(program)
+        mine = [p for p in known if p[0] == program or (unit and unit_of(p[0]) == unit)]
+
+        def spaces_playing(windows, playing_only):
+            titles = [title for _, status, title in mine if status == "Playing" or not playing_only]
+            return sorted({ws for ws, window_title in windows if any(t in window_title for t in titles)})
+
+        # one title cannot place two streams that play at once
+        live = [s for s in group if s[2]]
+        if len(live) == 1:
+            chosen, playing_only = live[0], True
+        elif len(group) == 1:
+            chosen, playing_only = group[0], False
+        else:
+            continue
+        spaces = spaces_playing(chosen[6], playing_only)
+        if spaces:
+            chosen[1][:] = spaces
 
 
 def streams():
@@ -115,18 +170,19 @@ def streams():
         ws = to_int((w.get("workspace") or {}).get("id"))
         pid = to_int(w.get("pid"))
         if ws > 0 and pid > 1 and w.get("mapped", True):
-            windows.setdefault(pid, [])
-            if ws not in windows[pid]:
-                windows[pid].append(ws)
+            windows.setdefault(pid, []).append((ws, str(w.get("title") or "")))
     units = {}
     found = []
     for s in inputs:
         props = s.get("properties") or {}
-        spaces = workspaces_of(stream_pids(s, clients), windows, units)
-        if spaces:
+        program, wins = windows_of(stream_pids(s, clients), windows, units)
+        if wins:
             name = props.get("application.name") or props.get("application.process.binary") or props.get("media.name") or "?"
-            found.append((to_int(s.get("index")), spaces, not s.get("corked", False), bool(s.get("mute", False)), name))
-    return found
+            spaces = list(dict.fromkeys(ws for ws, _ in wins))
+            found.append((to_int(s.get("index")), spaces, not s.get("corked", False), bool(s.get("mute", False)), name,
+                          program, wins))
+    narrow(found)
+    return [stream[:5] for stream in found]
 
 
 def read_fake():

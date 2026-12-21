@@ -20,7 +20,13 @@ models, no accounts, no lists of what one person has installed.
   three places `patch.py` edits; `WidgetButton` passing the mouse button to
   `onPressed` and having `foreground`, `fontFamily`, `tooltipText`; a stream's
   process in `pipewire.sec.pid` of its client record or in
-  `application.process.id`; `corked` and `mute` in pactl's JSON.
+  `application.process.id`; `corked` and `mute` in pactl's JSON; for the
+  window that plays, among several of one program: the MPRIS names in
+  `busctl --user --json=short list` with the `pid` of their owner, `GetAll`
+  on `org.mpris.MediaPlayer2.Player` giving `PlaybackStatus` and
+  `xesam:title` in `Metadata`, and the browser putting that title into the
+  title of the window (seen with Chromium; a tab behind another, or two
+  streams playing at once, fall back to every workspace of the program).
 - Tests: `bash tests/run.sh` (made-up sound server, windows and processes;
   nothing real is muted). The look of the marks:
   `omarchy agent look plugin <built widget folder>`; the widget reads the real

@@ -26,8 +26,21 @@ proc 400 1 session.slice/daemon.service
 cat >"$t/bin/hyprctl" <<'S'
 #!/bin/bash
 echo '[{"pid":100,"workspace":{"id":3}},{"pid":200,"workspace":{"id":5}},
-       {"pid":300,"workspace":{"id":1}},{"pid":300,"workspace":{"id":7}},
+       {"pid":300,"workspace":{"id":1},"title":"New Tab - Browser"},
+       {"pid":300,"workspace":{"id":7},"title":"(2) A Long Song - Videos - Browser"},
        {"pid":500,"workspace":{"id":-98}}]'
+S
+# what the browser says it plays: the file "player" holds "<status> <title>", absent = says nothing
+cat >"$t/bin/busctl" <<'S'
+#!/bin/bash
+said="$(dirname "$0")/../player"
+case "$*" in
+  *" list") echo '[{"name":"org.freedesktop.DBus","pid":1},{"name":":1.5","pid":300},{"name":"org.mpris.MediaPlayer2.browser.instance300","pid":300}]' ;;
+  *GetAll*)
+    [[ -f $said ]] || { echo '{"type":"a{sv}","data":[{"PlaybackStatus":{"type":"s","data":"Stopped"},"Metadata":{"type":"a{sv}","data":{}}}]}'; exit; }
+    read -r status title <"$said"
+    echo "{\"type\":\"a{sv}\",\"data\":[{\"PlaybackStatus\":{\"type\":\"s\",\"data\":\"$status\"},\"Metadata\":{\"type\":\"a{sv}\",\"data\":{\"xesam:title\":{\"type\":\"s\",\"data\":\"$title\"}}}}]}" ;;
+esac
 S
 # streams: 1 player (playing), 2 game (playing, pid known only to the client
 # record), 3 browser (paused), 4 daemon, 5 second stream of the game
@@ -35,11 +48,13 @@ cat >"$t/bin/pactl" <<'S'
 #!/bin/bash
 state="$(dirname "$0")/../mutes"
 muted() { grep -qx "$1" "$state" 2>/dev/null && echo true || echo false; }
+# the browser's stream is paused until the file "plays" is there
+paused3=$([[ -f "$(dirname "$0")/../plays" ]] && echo false || echo true)
 case "$*" in
   "-f json list sink-inputs")
     echo "[{\"index\":1,\"client\":\"11\",\"corked\":false,\"mute\":$(muted 1),\"properties\":{\"application.process.id\":\"102\",\"application.name\":\"player\"}},
            {\"index\":2,\"client\":\"12\",\"corked\":false,\"mute\":$(muted 2),\"properties\":{\"application.process.id\":\"7\"}},
-           {\"index\":3,\"client\":\"13\",\"corked\":true,\"mute\":$(muted 3),\"properties\":{\"application.process.id\":\"301\"}},
+           {\"index\":3,\"client\":\"13\",\"corked\":$paused3,\"mute\":$(muted 3),\"properties\":{\"application.process.id\":\"301\"}},
            {\"index\":4,\"client\":\"14\",\"corked\":false,\"mute\":$(muted 4),\"properties\":{\"application.process.id\":\"400\"}},
            {\"index\":5,\"client\":\"12\",\"corked\":true,\"mute\":$(muted 5),\"properties\":{}}]" ;;
   "-f json list clients")
@@ -69,6 +84,36 @@ check "a stream of a program with windows on two workspaces counts for both" \
   '{"1":"muted","3":"on","5":"on","7":"muted"}' "$("$tool" status)"
 "$tool" unmute 7
 check "and is unmuted from either" '{"3":"on","5":"on"}' "$("$tool" status)"
+
+# the browser plays (stream 3 runs) and says what
+touch "$t/plays"
+check "a playing browser that says nothing marks each of its workspaces" \
+  '{"1":"on","3":"on","5":"on","7":"on"}' "$("$tool" status)"
+echo "Playing A Long Song" >"$t/player"
+check "the title it plays is in one window's title: only that workspace is marked" \
+  '{"3":"on","5":"on","7":"on"}' "$("$tool" status)"
+"$tool" toggle 1 && rc=0 || rc=$?
+check "the other workspace of the browser has nothing to mute" "1 " "$rc $(sort "$t/mutes" | xargs)"
+"$tool" toggle 7
+check "the playing one is muted from its workspace" '{"3":"on","5":"on","7":"muted"}' "$("$tool" status)"
+"$tool" toggle 7
+echo "Playing Some Other Song" >"$t/player"
+check "a title in no window's title (a tab behind another): each workspace again" \
+  '{"1":"on","3":"on","5":"on","7":"on"}' "$("$tool" status)"
+echo "Paused A Long Song" >"$t/player"
+check "a paused title does not place a stream that plays" \
+  '{"1":"on","3":"on","5":"on","7":"on"}' "$("$tool" status)"
+echo "Playing Browser" >"$t/player"
+check "a title in the titles of both windows marks both" \
+  '{"1":"on","3":"on","5":"on","7":"on"}' "$("$tool" status)"
+rm "$t/plays"
+echo "Paused A Long Song" >"$t/player"
+"$tool" mute 7
+check "its only stream, paused and muted, stays on the workspace of the paused title" \
+  '{"3":"on","5":"on","7":"muted"}' "$("$tool" status)"
+"$tool" unmute 7
+rm "$t/player"
+
 "$tool" toggle 9 && rc=0 || rc=$?
 check "a workspace without streams: nothing to do, exit 1" 1 "$rc"
 check "the daemon's stream was never touched" '' "$(grep -x 4 "$t/mutes" || true)"

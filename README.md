@@ -10,8 +10,11 @@ workspace.
   brings the sound back. A left click goes to the workspace, as before.
 - A paused player shows nothing. A muted workspace keeps its crossed speaker
   also while its player is paused, so the mute is not forgotten.
-- A program with windows on several workspaces (a browser, most often) marks
-  each of them: the sound server knows the program, not the window.
+- A browser with windows on several workspaces marks the one whose window
+  plays, as long as the playing tab is the tab in front of its window. When
+  that cannot be told (the playing tab is behind another, two tabs play at
+  once, the program does not say what it plays), each of its workspaces is
+  marked: a mark too many rather than none.
 - Only the streams of that workspace are muted. The volume, the output and
   other workspaces stay as they are.
 - Made and tested on Omarchy 4.6.1.
@@ -30,7 +33,8 @@ place of the workspaces widget that is there (`~/.config/omarchy/shell.json`,
 a copy of the file is kept), and writes a post-update hook that builds the
 widget again after every `omarchy update`.
 
-Needs `pactl` (package `libpulse`), `python3`, `jq` and `rsync`.
+Needs `pactl` (package `libpulse`), `python3`, `jq` and `rsync`; `busctl`
+(part of systemd) tells the playing window of a browser.
 
 ## Uninstall
 
@@ -67,6 +71,11 @@ window's process runs in the same systemd unit (a game that left its
 launcher's process tree). The workspace of that window is the workspace of
 the stream. Streams of programs without a window (system sounds, a
 notification daemon) belong to no workspace and are never touched.
+
+The sound server knows the program, not the window. For a program with
+windows on several workspaces the window comes from MPRIS, where browsers
+and players publish the title of what they play: the window whose title
+contains that title is the one that plays.
 
 The widget is not stored here. `rebuild` makes it from the workspaces widget
 packaged with Omarchy, or from your own copy of that widget when you have
