@@ -29,6 +29,13 @@ models, no accounts, no lists of what one person has installed.
   `busctl --user monitor` giving its `PropertiesChanged` signals, and the browser putting that title into the
   title of the window (seen with Chromium; a tab behind another, or two
   streams playing at once, fall back to every workspace of the program).
+- Whether a stream sounds: `parec --monitor-stream=<index>` gives the
+  stream's own samples (zeros for silence and for a muted stream). The
+  listener's node is named `quickshell-peak-monitor`, the name Omarchy's
+  microphone widget skips (`isShellLevelMeter` in
+  `shell/Commons/AudioNodesModel.js`); under another name the bar would
+  show the microphone in use all the time. Recheck that name after an
+  Omarchy update.
 - Tests: `bash tests/run.sh` (made-up sound server, windows and processes;
   nothing real is muted). The look of the marks:
   `omarchy agent look plugin <built widget folder>`; the widget reads the real

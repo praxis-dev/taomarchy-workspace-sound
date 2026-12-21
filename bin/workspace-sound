@@ -19,12 +19,15 @@ that title is the one. When that tells nothing (no MPRIS, a tab playing behind
 another, several streams playing at once), the stream counts for each of the
 program's workspaces. A paused stream makes no sound, and neither does the
 one stream of a program that says over MPRIS that it is paused (a browser's
-stream runs on for some seconds after a pause); a muted one stays listed, so
+stream runs on for some seconds after a pause), and neither does a stream
+that carries only silence (a call app keeps such streams open): each stream
+is listened to with `parec --monitor-stream`. A muted one stays listed, so
 that it can be unmuted.
 
 For tests: WORKSPACE_SOUND_FAKE names a JSON file used in place of the sound
 server and the window list: {"<workspace id>": "on" | "muted"}.
 """
+import array
 import json
 import os
 import select
@@ -41,6 +44,15 @@ UNSURE = set()
 # every workspace of the program: a browser names the title a moment after
 # the sound starts.
 PATIENCE = 2.0
+# A stream that the sound server calls playing may carry nothing: a call app
+# keeps its streams open and silent all day. So every such stream is listened
+# to, and it counts as playing only while it carries sound. QUIET is how long
+# after the last sound it still counts (a gap between two songs), LOUD the
+# level, of 32768, below which a sample is silence (dither).
+QUIET = 2.0
+LOUD = 8
+# How long a single `status` or `toggle` listens.
+SAMPLE = 0.35
 
 
 def run_json(command):
@@ -187,7 +199,116 @@ def narrow(found, known):
             UNSURE.add(chosen[0])
 
 
-def streams():
+def listener(index):
+    """A program that prints the sound of one stream, as raw 16-bit samples at a low rate."""
+    # named like the shell's own level meter, so that the bar does not take it
+    # for an app using the microphone
+    return subprocess.Popen(["parec", f"--monitor-stream={index}", "--raw", "--format=s16le", "--channels=1",
+                             "--rate=2000", "--latency-msec=100", "--client-name=workspace-sound",
+                             "--property=node.name=quickshell-peak-monitor"],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, preexec_fn=die_with_parent)
+
+
+def loud(chunk):
+    samples = array.array("h", chunk[:len(chunk) - len(chunk) % 2])
+    return bool(samples) and (max(samples) > LOUD or min(samples) < -LOUD)
+
+
+def sample(indices):
+    """Listen to these streams for a moment; the ones that carried no sound."""
+    try:
+        procs = {listener(index): index for index in indices}
+    except OSError:
+        return set()  # nothing to listen with: every stream counts as playing
+    silent = set(indices)
+    got = set()
+    end = time.monotonic() + SAMPLE
+    fds = {proc.stdout.fileno(): proc for proc in procs}
+    while fds and silent & set(procs[p] for p in fds.values()) and time.monotonic() < end:
+        ready, _, _ = select.select(list(fds), [], [], max(0, end - time.monotonic()))
+        for fd in ready:
+            chunk = os.read(fd, 65536)
+            index = procs[fds[fd]]
+            if not chunk:
+                del fds[fd]
+                continue
+            got.add(index)
+            if loud(chunk):
+                silent.discard(index)
+                del fds[fd]
+    for proc in procs:
+        proc.kill()
+        proc.wait()
+    # a stream that could not be listened to counts as playing
+    return silent & got
+
+
+class Meters:
+    """A listener on every stream that may be playing, kept while `watch` runs."""
+
+    def __init__(self):
+        self.procs = {}   # stream: its listener
+        self.heard = {}   # stream: when it last carried sound
+        self.got = set()  # streams whose listener gave anything at all
+        self.deaf = set()  # streams that cannot be listened to: they count as playing
+
+    def fds(self):
+        return {proc.stdout.fileno(): index for index, proc in self.procs.items()}
+
+    def stop(self, index):
+        proc = self.procs.pop(index, None)
+        if proc:
+            proc.kill()
+            proc.wait()
+
+    def stop_all(self):
+        for index in list(self.procs):
+            self.stop(index)
+
+    def audible(self, index):
+        return index in self.deaf or time.monotonic() - self.heard.get(index, -QUIET) < QUIET
+
+    def silent(self, indices):
+        """Listen to exactly these streams from now on; the ones that carry no sound now."""
+        for index in set(self.procs) - set(indices):
+            self.stop(index)
+        for known in (self.heard, self.got, self.deaf):
+            for index in set(known) - set(indices):
+                known.discard(index) if isinstance(known, set) else known.pop(index)
+        for index in indices:
+            if index not in self.procs and index not in self.deaf:
+                try:
+                    self.procs[index] = listener(index)
+                except OSError:
+                    self.deaf.add(index)
+        return {index for index in indices if not self.audible(index)}
+
+    def read(self, index):
+        """Take what the listener of this stream gave; true when the stream starts to sound."""
+        proc = self.procs.get(index)
+        if not proc:
+            return False
+        chunk = os.read(proc.stdout.fileno(), 65536)
+        if not chunk:
+            self.stop(index)
+            if index not in self.got:
+                self.deaf.add(index)
+                return True
+            return False
+        self.got.add(index)
+        if not loud(chunk):
+            return False
+        was = self.audible(index)
+        self.heard[index] = time.monotonic()
+        return not was
+
+    def next_silence(self):
+        """When the first of the sounding streams will count as silent, if it stays so."""
+        times = [at + QUIET for index, at in self.heard.items() if self.audible(index)]
+        return min(times) + 0.05 if times else None
+
+
+def streams(silent=sample):
     """Every stream of a program with a window: (index, workspaces, playing, muted, name)."""
     UNSURE.clear()
     inputs = run_json(["pactl", "-f", "json", "list", "sink-inputs"])
@@ -210,6 +331,11 @@ def streams():
             spaces = list(dict.fromkeys(ws for ws, _ in wins))
             found.append([to_int(s.get("index")), spaces, not s.get("corked", False), bool(s.get("mute", False)), name,
                           program, wins])
+    # a muted stream gives its listener nothing: it plays if the sound server says so
+    quiet = silent([stream[0] for stream in found if stream[2] and not stream[3]])
+    for stream in found:
+        if stream[0] in quiet:
+            stream[2] = False
     if any(stream[2] or len(stream[1]) > 1 for stream in found):
         known = players()
         narrow(found, known)
@@ -278,10 +404,12 @@ def watch():
     die_with_parent()
     placed = {}  # stream: the workspaces it was last surely on
     since = [None]  # when the streams now unsure became so
+    meters = Meters()
+    about = [False]  # whether there are streams at all
 
     def look():
         """The state to show, and whether a stream is still waited for."""
-        found = streams()
+        found = streams(meters.silent)
         unsure = UNSURE & {s[0] for s in found}
         if not unsure:
             since[0] = None
@@ -291,13 +419,16 @@ def watch():
         shown = []
         for s in found:
             if s[0] not in unsure:
-                placed[s[0]] = s[1]
+                # a silent stream is not placed yet: its program may not have said what it plays
+                if s[2] or s[3]:
+                    placed[s[0]] = s[1]
             elif waiting:
                 # not every workspace of the program yet: where it was, or nowhere
                 s = (s[0], placed.get(s[0], [])) + s[2:]
             shown.append(s)
         for index in set(placed) - {s[0] for s in found}:
             del placed[index]
+        about[0] = bool(found)
         return status(shown), waiting
 
     if FAKE:
@@ -322,40 +453,60 @@ def watch():
                                  "member='PropertiesChanged',path='/org/mpris/MediaPlayer2'"],
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, preexec_fn=die_with_parent)
         said_fd = said.stdout.fileno()
-        fds = [events.stdout.fileno(), said_fd]
+        fd = events.stdout.fileno()
+        fds = [fd, said_fd]
 
         def end(*_):
             events.kill()
             said.kill()
+            meters.stop_all()
             os._exit(0)
 
         signal.signal(signal.SIGTERM, end)
         signal.signal(signal.SIGHUP, end)
-        fd = events.stdout.fileno()
-        dirty, alive = True, True
+        due = [time.monotonic()]  # when to look again; None: when something happens
+
+        def soon(delay):
+            at = time.monotonic() + delay
+            if due[0] is None or at < due[0]:
+                due[0] = at
+
+        alive = True
         while alive:
-            # with streams about, look again every few seconds: a window may
-            # have moved to another workspace, which the sound server never says
-            wait = 0.2 if dirty else 0.25 if waiting else (3 if last or placed else None)
-            ready, _, _ = select.select(fds, [], [], wait)
-            if said_fd in ready:
-                if os.read(said_fd, 65536):
-                    dirty = True
-                else:
-                    fds.remove(said_fd)  # no monitor: the look every few seconds is left
+            metered = meters.fds()
+            wait = None if due[0] is None else max(0, due[0] - time.monotonic())
+            ready, _, _ = select.select(fds + list(metered), [], [], wait)
+            for one in ready:
+                if one == said_fd:
+                    if os.read(said_fd, 65536):
+                        soon(0.2)
+                    else:
+                        fds.remove(said_fd)  # no monitor: the look every few seconds is left
+                elif one == fd:
+                    chunk = os.read(fd, 65536)
+                    if not chunk:
+                        alive = False
+                    elif b"sink-input" in chunk:
+                        soon(0.2)
+                elif meters.read(metered[one]):
+                    soon(0.05)
+            if due[0] is None or time.monotonic() < due[0]:
                 continue
-            if ready:
-                chunk = os.read(fd, 65536)
-                if not chunk:
-                    alive = False
-                elif b"sink-input" in chunk:
-                    dirty = True
-                continue
-            dirty = False
             now, waiting = look()
             if now != last:
                 last = now
                 emit(now)
+            # with streams about, look again every few seconds: a window may
+            # have moved to another workspace, which the sound server never says
+            due[0] = None
+            if waiting:
+                soon(0.25)
+            elif last or about[0]:
+                soon(3)
+            silence = meters.next_silence()
+            if silence is not None:
+                soon(max(0, silence - time.monotonic()))
+        meters.stop_all()
         events.wait()
         said.kill()
         said.wait()
@@ -368,7 +519,7 @@ def main(argv):
         if "-v" in argv[2:]:
             for index, spaces, playing, muted, name in streams():
                 where = ", ".join(str(ws) for ws in spaces)
-                print(f"workspace {where}: {name} (stream {index}, {'playing' if playing else 'paused'}{', muted' if muted else ''})")
+                print(f"workspace {where}: {name} (stream {index}, {'playing' if playing else 'silent'}{', muted' if muted else ''})")
         else:
             emit(status())
         return 0

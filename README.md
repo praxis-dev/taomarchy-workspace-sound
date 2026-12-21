@@ -8,7 +8,10 @@ workspace.
 - A right click (or middle click) on that number mutes everything that
   workspace plays; the speaker is then crossed out and dim. The same click
   brings the sound back. A left click goes to the workspace, as before.
-- A paused player shows nothing, from the moment it is paused. A muted workspace keeps its crossed speaker
+- A paused player shows nothing, from the moment it is paused. A program
+  that keeps a sound stream open without playing anything (a call app
+  between calls) shows nothing either: the mark is there only while sound
+  comes out, and for two seconds after. A muted workspace keeps its crossed speaker
   also while its player is paused, so the mute is not forgotten.
 - A browser with windows on several workspaces marks the one whose window
   plays, as long as the playing tab is the tab in front of its window. When
@@ -33,7 +36,7 @@ place of the workspaces widget that is there (`~/.config/omarchy/shell.json`,
 a copy of the file is kept), and writes a post-update hook that builds the
 widget again after every `omarchy update`.
 
-Needs `pactl` (package `libpulse`), `python3`, `jq` and `rsync`; `busctl`
+Needs `pactl` and `parec` (package `libpulse`), `python3`, `jq` and `rsync`; `busctl`
 (part of systemd) tells the playing window of a browser.
 
 ## Uninstall
@@ -71,6 +74,12 @@ window's process runs in the same systemd unit (a game that left its
 launcher's process tree). The workspace of that window is the workspace of
 the stream. Streams of programs without a window (system sounds, a
 notification daemon) belong to no workspace and are never touched.
+
+The sound server calls a stream playing as long as it is open, also when it
+carries silence. So `workspace-sound` listens to every open stream of a
+program with a window (`parec --monitor-stream`, mono, 2000 samples a
+second) and only checks whether the samples are silence; nothing is kept.
+In sound mixers these listeners show as recordings named `workspace-sound`.
 
 The sound server knows the program, not the window. For a program with
 windows on several workspaces the window comes from MPRIS, where browsers

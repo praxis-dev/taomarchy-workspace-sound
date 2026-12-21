@@ -66,6 +66,16 @@ case "$*" in
     [[ $3 == 1 ]] && echo "$2" >>"$state.new"; mv "$state.new" "$state" ;;
 esac
 S
+# the sound of a stream: loud for the streams listed in the file "loud", else silence
+cat >"$t/bin/parec" <<'S'
+#!/bin/bash
+index=${1#--monitor-stream=}
+while :; do
+  if grep -qx "$index" "$(dirname "$0")/../loud" 2>/dev/null; then printf 'aaaaaaaaaaaaaaaaaaaa'; else head -c 20 /dev/zero; fi
+  sleep 0.05
+done
+S
+printf '%s\n' 1 2 3 5 >"$t/loud"
 chmod +x "$t/bin/"*
 export PATH="$t/bin:$PATH" WORKSPACE_SOUND_PROC="$t/proc"
 
@@ -113,6 +123,14 @@ echo "Playing Browser" >"$t/player"
 check "a title in the titles of both windows marks both" \
   '{"1":"on","3":"on","5":"on","7":"on"}' "$("$tool" status)"
 
+echo "Playing A Long Song" >"$t/player"
+printf '%s\n' 1 2 >"$t/loud"
+check "a stream that plays only silence is not marked" '{"3":"on","5":"on"}' "$("$tool" status)"
+"$tool" mute 7
+check "muted, it keeps the crossed mark" '{"3":"on","5":"on","7":"muted"}' "$("$tool" status)"
+"$tool" unmute 7
+printf '%s\n' 1 2 3 >"$t/loud"
+
 # watch: the browser starts to play and names the title a moment later
 rm "$t/player"
 "$tool" watch >"$t/watched" &
@@ -130,6 +148,17 @@ check "watch: and then every workspace of the browser is marked" '{"1":"on","3":
 echo "Paused A Long Song" >"$t/player"; echo changed >>"$t/player.changes"
 sleep 0.8
 check "watch: a pause is shown as soon as the browser says it" '{"3":"on","5":"on"}' "$(tail -n1 "$t/watched")"
+echo "Playing A Long Song" >"$t/player"; echo changed >>"$t/player.changes"
+sleep 0.8
+check "watch: and its return" '{"3":"on","5":"on","7":"on"}' "$(tail -n1 "$t/watched")"
+printf '%s\n' 1 2 >"$t/loud"
+sleep 1
+check "watch: a stream gone silent keeps its mark for a moment (a gap between songs)" '{"3":"on","5":"on","7":"on"}' "$(tail -n1 "$t/watched")"
+sleep 1.6
+check "watch: and then loses it" '{"3":"on","5":"on"}' "$(tail -n1 "$t/watched")"
+printf '%s\n' 1 2 3 >"$t/loud"
+sleep 0.6
+check "watch: the mark is back as soon as it sounds again" '{"3":"on","5":"on","7":"on"}' "$(tail -n1 "$t/watched")"
 kill "$watcher"; wait "$watcher" 2>/dev/null || true
 echo "Playing Browser" >"$t/player"
 rm "$t/plays"
