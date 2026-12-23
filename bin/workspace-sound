@@ -70,8 +70,9 @@ TITLED = []
 # The window in focus over the last minutes: (when, address). Filled by `watch`.
 FOCUSED = []
 # The window that was in focus when each stream began to sound, when it is one
-# of its program's: stream: address, "" for none. The weakest clue: it counts
-# only when the title tells nothing and the sound has lasted.
+# of its program's, or the window a title last placed it in: stream: address,
+# "" for none. The weakest clue: it counts only when the title tells nothing
+# and the sound has lasted.
 GUESSED = {}
 # When `watch` began: a stream that sounded already then began under an unknown focus.
 STARTED = [0.0]
@@ -316,7 +317,7 @@ def narrow(found, known):
 
         def spaces_playing(windows, playing_only):
             titles = [title for _, status, title in mine if title and (status == "Playing" or not playing_only)]
-            return sorted({ws for ws, window_title, *_ in windows if any(t in window_title for t in titles)})
+            return sorted({w[0] for w in windows if w[3] not in taken and any(t in w[1] for t in titles)})
 
         # a notification places its stream whatever else plays
         pin(program, group)
@@ -329,6 +330,7 @@ def narrow(found, known):
                 live.append(stream)
         for stream in live:
             guess(stream)
+        taken = set()  # windows of the streams the focus placed: the title is not theirs to give twice
         while True:
             # one title cannot place two streams that play at once; a stream that
             # only began is not counted yet: a short sound beside the music
@@ -346,6 +348,11 @@ def narrow(found, known):
                 spaces = spaces_playing(chosen[6], playing_only) or (len(live) == 1 and spaces_playing(chosen[6], False))
                 if spaces:
                     chosen[1][:] = spaces
+                    # the stream stays with that window when its tab goes behind another
+                    titles = [title for _, _, title in mine if title]
+                    matched = {w[3] for w in chosen[6] if any(t in w[1] for t in titles)}
+                    if chosen[2] and chosen[0] in BEGAN and len(matched) == 1:
+                        GUESSED[chosen[0]] = matched.pop()
                 elif chosen[2]:
                     unsure.add(chosen[0])
             # a lasting sound that no title places (a video embedded in a page
@@ -357,6 +364,7 @@ def narrow(found, known):
                 break
             for stream in told:
                 stream[1][:] = guessed_spaces(stream)
+                taken.add(GUESSED[stream[0]])
             live = [s for s in live if s not in told]
 
 

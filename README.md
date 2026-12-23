@@ -14,7 +14,8 @@ workspace.
   comes out, and for two seconds after. A muted workspace keeps its crossed speaker
   also while its player is paused, so the mute is not forgotten.
 - A browser with windows on several workspaces marks the one whose window
-  plays, as long as the playing tab is the tab in front of its window. The
+  plays: the playing tab has to be the tab in front of its window once, and
+  the mark then stays with that window when the tab goes behind another. The
   sound of a message in a chat web app marks the workspace of that app's
   window: the notification that comes with the sound names the site, or,
   without a notification, the one browser window whose title changed as the

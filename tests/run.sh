@@ -159,9 +159,9 @@ sleep 0.8
 check "watch: marked on the workspace of its window as soon as it says" '{"3":"on","5":"on","7":"on"}' "$(tail -n1 "$t/watched")"
 echo "Playing Some Other Song" >"$t/player"
 sleep 1
-check "watch: when the title stops matching, the mark stays where it was for a moment" '{"3":"on","5":"on","7":"on"}' "$(tail -n1 "$t/watched")"
-sleep 5 # the next look comes within three seconds, the wait for a title is two
-check "watch: and then every workspace of the browser is marked" '{"1":"on","3":"on","5":"on","7":"on"}' "$(tail -n1 "$t/watched")"
+check "watch: when the title stops matching (the tab went behind another), the mark stays where it was" '{"3":"on","5":"on","7":"on"}' "$(tail -n1 "$t/watched")"
+sleep 5
+check "watch: and still stays there when the sound has lasted" '{"3":"on","5":"on","7":"on"}' "$(tail -n1 "$t/watched")"
 echo "Paused A Long Song" >"$t/player"; echo changed >>"$t/player.changes"
 sleep 0.8
 check "watch: a pause is shown as soon as the browser says it" '{"3":"on","5":"on"}' "$(tail -n1 "$t/watched")"
@@ -218,7 +218,7 @@ check "watch: a sound no title places, begun with a window of the browser in foc
 echo "activewindowv2>>a7" >>"$t/titles"
 sleep 4.5
 check "watch: once it lasts, it marks the workspace of that window, also after the focus moved on" '{"1":"on","3":"on","5":"on","7":"on"}' "$(tail -n1 "$t/watched")"
-rm "$t/ding"; printf '%s\n' 1 2 3 >"$t/loud"
+rm -f "$t/ding"; printf '%s\n' 1 2 3 >"$t/loud"
 kill "$watcher"; wait "$watcher" 2>/dev/null || true
 echo "Playing Browser" >"$t/player"
 rm "$t/plays"
