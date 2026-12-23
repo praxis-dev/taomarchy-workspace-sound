@@ -19,6 +19,9 @@ workspace.
   window: the notification that comes with the sound names the site, or,
   without a notification, the one browser window whose title changed as the
   sound began (a count of unread messages on the tab in front) is taken.
+  A video embedded in a page (a trailer inside an article) plays under its
+  own title, which is in no window's title: it marks the workspace of the
+  browser window you were in when it began to sound.
   When the window cannot be told (the playing tab is behind another, two
   tabs play at once, the program does not say what it plays), each of its
   workspaces is marked once the sound has lasted five seconds: a mark too
@@ -96,7 +99,10 @@ whose class or title holds the site's name is the one. For that the watcher
 reads the notifications passing on the session bus; it keeps the sender and
 the site of each for ten seconds and nothing else. Without a notification,
 Hyprland's events tell which windows changed their title; when one window
-alone of the program did so as the sound began, it is the one.
+alone of the program did so as the sound began, it is the one. They also
+tell which window is in focus: a sound that lasts and that nothing else
+places goes to the window of its program that was in focus half a second
+before it was first heard, if there was one.
 
 The widget is not stored here. `rebuild` makes it from the workspaces widget
 packaged with Omarchy, or from your own copy of that widget when you have

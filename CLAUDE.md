@@ -40,6 +40,12 @@ models, no accounts, no lists of what one person has installed.
   lines on Hyprland's `.socket2.sock`, the address without `0x`; seen live
   with a tone and a title change in a Chromium tab. A window's title follows
   its front tab only, so a message in a tab behind another gives no mark.
+  The weakest clue, for a lasting sound no title places (a video embedded in
+  a page gives the video's title to MPRIS while the window has the page's):
+  `activewindowv2>>address` lines on the same socket and `hyprctl
+  activewindow -j` at the start give the window in focus when the stream
+  first sounded; not used for a stream that sounded already when `watch`
+  began.
   `WORKSPACE_SOUND_DEBUG=1 bin/workspace-sound watch` prints each look to
   stderr; a quiet tone played from a browser tab is the way to try it.
 - Whether a stream sounds: `parec --monitor-stream=<index>` gives the

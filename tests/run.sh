@@ -63,7 +63,7 @@ case "$*" in
            {\"index\":5,\"client\":\"12\",\"corked\":true,\"mute\":$(muted 5),\"properties\":{}}$ding]" ;;
   "-f json list clients")
     echo '[{"index":12,"properties":{"pipewire.sec.pid":"250"}},{"index":11,"properties":{}}]' ;;
-  subscribe) exec sleep 30 ;;
+  subscribe) exec sleep 300 ;;
   "set-sink-input-mute "*)
     touch "$state"; grep -vx "$2" "$state" >"$state.new" || true
     [[ $3 == 1 ]] && echo "$2" >>"$state.new"; mv "$state.new" "$state" ;;
@@ -208,6 +208,16 @@ echo "windowtitlev2>>a7,(3) A Long Song - Videos - Browser" >>"$t/titles"
 touch "$t/ding"; echo changed >>"$t/player.changes"
 sleep 1.2
 check "watch: two windows changed their titles: the sound is not placed" '{"3":"on","5":"on","7":"on"}' "$(tail -n1 "$t/watched")"
+rm "$t/ding"; echo changed >>"$t/player.changes"
+sleep 0.8
+echo "activewindowv2>>a1" >>"$t/titles"
+sleep 0.8
+touch "$t/ding"; echo changed >>"$t/player.changes"
+sleep 1.2
+check "watch: a sound no title places, begun with a window of the browser in focus, marks nothing at first" '{"3":"on","5":"on","7":"on"}' "$(tail -n1 "$t/watched")"
+echo "activewindowv2>>a7" >>"$t/titles"
+sleep 4.5
+check "watch: once it lasts, it marks the workspace of that window, also after the focus moved on" '{"1":"on","3":"on","5":"on","7":"on"}' "$(tail -n1 "$t/watched")"
 rm "$t/ding"; printf '%s\n' 1 2 3 >"$t/loud"
 kill "$watcher"; wait "$watcher" 2>/dev/null || true
 echo "Playing Browser" >"$t/player"
