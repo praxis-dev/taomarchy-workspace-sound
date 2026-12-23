@@ -265,6 +265,32 @@ def guess(stream):
         GUESSED[index] = before[-1]
 
 
+def guesses_file():
+    return os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/nonexistent", "workspace-sound-windows.json")
+
+
+def load_guesses():
+    """What an earlier `watch` knew: a restart of the bar forgets nothing."""
+    try:
+        with open(guesses_file()) as f:
+            GUESSED.update({int(k): str(v) for k, v in json.load(f).items() if v})
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+def save_guesses(saved=[None]):
+    now = {str(k): v for k, v in GUESSED.items() if v}
+    if now == saved[0]:
+        return
+    saved[0] = now
+    try:
+        with open(guesses_file() + f".{os.getpid()}", "w") as f:
+            json.dump(now, f)
+        os.replace(f.name, guesses_file())
+    except OSError:
+        pass
+
+
 def guessed_spaces(stream):
     address = GUESSED.get(stream[0])
     return sorted({w[0] for w in stream[6] if w[3] == address}) if address else []
@@ -591,6 +617,8 @@ def watch():
     FRESH = lambda index: meters.lasted(index) < PATIENCE
     about = [False]  # whether there are streams at all
     STARTED[0] = time.monotonic()
+    if not FAKE:
+        load_guesses()
 
     def look():
         """The state to show, and whether a stream is still waited for."""
@@ -613,6 +641,7 @@ def watch():
             for index in set(known) - {s[0] for s in found}:
                 del known[index]
         about[0] = bool(found)
+        save_guesses()
         if os.environ.get("WORKSPACE_SOUND_DEBUG"):
             print(round(time.monotonic(), 2), [(s[:4], round(meters.lasted(s[0]), 2), s[0] in meters.deaf) for s in found],
                   "unsure", sorted(unsure), "pinned", PINNED, "notes", NOTES, file=sys.stderr, flush=True)
@@ -700,6 +729,9 @@ def watch():
                         if line.startswith(b"windowtitlev2>>"):
                             address = line[15:].split(b",", 1)[0].decode("ascii", "replace")
                             TITLED.append((time.monotonic(), "0x" + address))
+                            # the playing tab may have come to the front of its window
+                            if about[0]:
+                                soon(0.2)
                         elif line.startswith(b"activewindowv2>>"):
                             FOCUSED.append((time.monotonic(), "0x" + line[16:].strip().decode("ascii", "replace")))
                     FOCUSED[:] = FOCUSED[-50:]
